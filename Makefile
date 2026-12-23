@@ -46,6 +46,11 @@ setup: ## Fetch dependencies
 
 ##@ Development
 
+.PHONY: run
+run: build ## Start the app at the connection screen (macOS)
+	@echo "$(GREEN)▸ run$(RESET)"
+	./target/release/tailremote
+
 .PHONY: scan
 scan: build ## List TailRemote hosts on the tailnet
 	@echo "$(GREEN)▸ scan$(RESET)"

@@ -1,0 +1,166 @@
+//! Turning "main" or a URL into a running session. Blocking: call it from a
+//! worker thread, never the UI thread.
+
+use std::time::Duration;
+
+use tr_core::api::ApiError;
+use tr_core::discovery::{self, DEFAULT_PORT, Tailnet};
+use tr_core::session::{Notify, SessionError};
+use tr_core::{Codec, HostClient, HostStatus, Session, SessionConfig};
+
+pub struct Connected {
+    pub session: Session,
+    pub url: String,
+    pub status: HostStatus,
+    /// Pixel size of the display being streamed, for the window size before
+    /// the first keyframe tells us the real one.
+    pub display_size: (u32, u32),
+}
+
+/// URL for a host given as a URL (kept as is) or a tailnet peer name
+/// (`main` or `main.tailnet.ts.net`).
+pub fn resolve_url(tailnet: &Tailnet, host: &str) -> Result<String, String> {
+    let host = host.trim();
+    if host.starts_with("https://") || host.starts_with("http://") {
+        return Ok(host.trim_end_matches('/').to_string());
+    }
+    let node = tailnet
+        .online_peers()
+        .find(|n| {
+            n.host_name.eq_ignore_ascii_case(host)
+                || n.fqdn().is_some_and(|f| {
+                    f.eq_ignore_ascii_case(host)
+                        || f.to_ascii_lowercase()
+                            .starts_with(&format!("{}.", host.to_ascii_lowercase()))
+                })
+        })
+        .ok_or_else(|| format!("no online tailnet peer named {host}"))?;
+    let fqdn = node
+        .fqdn()
+        .ok_or_else(|| format!("{host} has no MagicDNS name"))?;
+    Ok(format!("https://{fqdn}:{DEFAULT_PORT}"))
+}
+
+/// Message for the user, with the host's error codes spelled out.
+pub fn describe(e: &SessionError) -> String {
+    match e {
+        SessionError::Api(ApiError::Host { status, code, .. }) => match (status, code.as_deref()) {
+            (403, _) => "the host refuses connections from its own machine".into(),
+            (404, _) => "the host's display is not available".into(),
+            (409, Some("reverse-control")) => {
+                "the host is controlling another machine right now".into()
+            }
+            (429, _) => "the host has reached its session limit".into(),
+            _ => e.to_string(),
+        },
+        _ => e.to_string(),
+    }
+}
+
+/// Resolve, check the host, and start the session.
+pub fn connect(host: &str, client_id: &str, notify: Notify) -> Result<Connected, String> {
+    let tailnet = discovery::read_tailnet().map_err(|e| e.to_string())?;
+    let url = resolve_url(&tailnet, host)?;
+    let local_ip = tailnet
+        .me
+        .ipv4()
+        .ok_or("this machine has no tailnet IPv4 address")?;
+    let client = HostClient::new(&url, Duration::from_secs(10));
+    let status = client
+        .status()
+        .map_err(|e| describe(&SessionError::Api(e)))?;
+    if status.same_device {
+        return Err("the host refuses connections from its own machine".into());
+    }
+    let display = status
+        .primary_display()
+        .ok_or("the host reports no displays")?
+        .clone();
+    let session = Session::connect_with_notify(
+        client,
+        SessionConfig {
+            display_id: display.id.clone(),
+            fps: 60,
+            codec: Codec::H264,
+            client_id: client_id.to_string(),
+            local_ip,
+            max_size: None,
+        },
+        Some(notify),
+    )
+    .map_err(|e| describe(&e))?;
+    Ok(Connected {
+        session,
+        url,
+        status,
+        display_size: (display.pixel_width, display.pixel_height),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TAILNET: &str = r#"{
+      "Self": {"HostName":"mac","DNSName":"mac.t.ts.net.","Online":true,"TailscaleIPs":["100.1.1.1"]},
+      "Peer": {
+        "a": {"HostName":"Main","DNSName":"main.t.ts.net.","Online":true,"TailscaleIPs":["100.1.1.2"]},
+        "b": {"HostName":"mainframe","DNSName":"mainframe.t.ts.net.","Online":true,"TailscaleIPs":[]},
+        "c": {"HostName":"off","DNSName":"off.t.ts.net.","Online":false,"TailscaleIPs":[]},
+        "d": {"HostName":"nodns","DNSName":"","Online":true,"TailscaleIPs":[]}
+      }
+    }"#;
+
+    fn t() -> Tailnet {
+        Tailnet::parse(TAILNET).unwrap()
+    }
+
+    #[test]
+    fn urls_pass_through_without_trailing_slash() {
+        assert_eq!(
+            resolve_url(&t(), " https://x.ts.net:7443/ ").unwrap(),
+            "https://x.ts.net:7443"
+        );
+    }
+
+    #[test]
+    fn short_name_matches_exactly_not_by_prefix() {
+        // "main" must not pick "mainframe" just because it sorts first or
+        // shares a prefix.
+        assert_eq!(
+            resolve_url(&t(), "main").unwrap(),
+            "https://main.t.ts.net:7443"
+        );
+        assert_eq!(
+            resolve_url(&t(), "MAINFRAME").unwrap(),
+            "https://mainframe.t.ts.net:7443"
+        );
+        assert_eq!(
+            resolve_url(&t(), "main.t.ts.net").unwrap(),
+            "https://main.t.ts.net:7443"
+        );
+    }
+
+    #[test]
+    fn offline_unknown_and_dnsless_peers_fail() {
+        assert!(resolve_url(&t(), "off").is_err());
+        assert!(resolve_url(&t(), "nope").is_err());
+        assert!(resolve_url(&t(), "nodns").unwrap_err().contains("MagicDNS"));
+    }
+
+    #[test]
+    fn host_errors_are_spelled_out() {
+        let err = |status, code: Option<&str>| {
+            SessionError::Api(ApiError::Host {
+                status,
+                message: "x".into(),
+                code: code.map(Into::into),
+                auth_required: false,
+            })
+        };
+        assert!(describe(&err(403, None)).contains("own machine"));
+        assert!(describe(&err(409, Some("reverse-control"))).contains("controlling"));
+        assert!(describe(&err(429, None)).contains("limit"));
+        assert!(describe(&err(500, None)).contains("500"));
+    }
+}

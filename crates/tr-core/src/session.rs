@@ -85,6 +85,9 @@ enum Command {
     Close,
 }
 
+/// Callback run on the network thread after an event is queued.
+pub type Notify = Box<dyn Fn() + Send>;
+
 pub struct Session {
     pub session_id: String,
     host: HostClient,
@@ -114,6 +117,17 @@ impl Session {
     /// start the network thread. Returns once the answer is applied; watch
     /// [`Session::events`] for `Connected`.
     pub fn connect(host: HostClient, cfg: SessionConfig) -> Result<Self, SessionError> {
+        Self::connect_with_notify(host, cfg, None)
+    }
+
+    /// Like [`Session::connect`], and `notify` runs on the network thread
+    /// after each event is queued. GUI apps use it to wake their event loop
+    /// instead of polling [`Session::events`].
+    pub fn connect_with_notify(
+        host: HostClient,
+        cfg: SessionConfig,
+        notify: Option<Notify>,
+    ) -> Result<Self, SessionError> {
         let socket = UdpSocket::bind(SocketAddr::new(cfg.local_ip, 0))?;
         let local = socket.local_addr()?;
         let waker = UdpSocket::bind(SocketAddr::new(cfg.local_ip, 0))?;
@@ -175,6 +189,7 @@ impl Session {
             input_open: false,
             mouse_open: false,
             encoder: Encoder::new(),
+            notify,
         };
         let thread = thread::Builder::new()
             .name("tr-session".into())
@@ -242,6 +257,7 @@ struct Worker {
     input_open: bool,
     mouse_open: bool,
     encoder: Encoder,
+    notify: Option<Notify>,
 }
 
 /// Upper bound on how long the loop sleeps; keeps shutdown snappy even if a
@@ -250,7 +266,11 @@ const MAX_WAIT: Duration = Duration::from_millis(100);
 
 impl Worker {
     fn emit(&self, e: SessionEvent) -> bool {
-        self.events.send(e).is_ok()
+        let ok = self.events.send(e).is_ok();
+        if ok && let Some(n) = &self.notify {
+            n();
+        }
+        ok
     }
 
     /// Drain `poll_output` until it yields a timeout. `Err` ends the session.
@@ -373,7 +393,7 @@ impl Worker {
 
     fn run(mut self) {
         let reason = self.run_inner();
-        let _ = self.events.send(SessionEvent::Closed(reason));
+        self.emit(SessionEvent::Closed(reason));
     }
 
     fn run_inner(&mut self) -> String {

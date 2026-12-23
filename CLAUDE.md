@@ -1,6 +1,6 @@
 # tailremote-client
 
-Native client for TailRemote hosts. Read `README.md`, then `docs/protocol.md` before touching the wire format, and `docs/macos-app.md` for what to build next.
+Native client for TailRemote hosts. Read `README.md`, then `docs/protocol.md` before touching the wire format.
 
 - `make check` before reporting anything as done. `make help` lists the rest.
 - The host refuses connections from its own machine: test the session from another tailnet device.
