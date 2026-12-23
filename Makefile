@@ -61,6 +61,11 @@ probe: build ## Stream from HOST for DURATION seconds without a window and print
 	@echo "$(GREEN)▸ probe $(HOST)$(RESET)"
 	./target/release/tr-probe connect $(HOST) --seconds $(DURATION)
 
+.PHONY: icon
+icon: ## Regenerate assets/AppIcon.icns and icon-256.png from assets/icon.svg (macOS)
+	@echo "$(GREEN)▸ icon$(RESET)"
+	./scripts/make-icon.sh
+
 ##@ Quality
 
 .PHONY: fmt
@@ -89,6 +94,17 @@ check: lint test build ## Everything CI runs: lint, test, build
 build: ## Build release binaries into target/release
 	@echo "$(GREEN)▸ build$(RESET)"
 	cargo build --workspace --release
+
+.PHONY: app
+app: build ## Build target/release/TailRemote.app, ad-hoc signed (macOS)
+	@echo "$(GREEN)▸ app$(RESET)"
+	./scripts/bundle.sh
+
+.PHONY: install
+install: app ## Copy TailRemote.app to /Applications (macOS)
+	@echo "$(GREEN)▸ install$(RESET)"
+	rm -rf /Applications/TailRemote.app
+	cp -R target/release/TailRemote.app /Applications/
 
 .PHONY: clean
 clean: ## Remove build output

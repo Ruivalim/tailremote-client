@@ -3,6 +3,10 @@
 //!   tailremote            connection screen
 //!   tailremote <host>     connect straight away (MagicDNS name or URL)
 
+// Only the macOS front end exists so far; elsewhere the portable modules are
+// built and tested but nothing calls them yet.
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+
 mod annexb;
 mod config;
 mod connect;

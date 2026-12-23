@@ -1,12 +1,64 @@
-# tailremote-client
+<p align="center">
+  <img src="assets/icon-256.png" width="128" height="128" alt="TailRemote client icon">
+</p>
 
-A small native client for [TailRemote](https://github.com/LewisOrton/tailremote) hosts, in the spirit of Moonlight: a connection screen that finds hosts on your tailnet, a window with the remote desktop, and full keyboard capture (Cmd+Tab, Cmd+Space and friends go to the remote machine, not to your Mac).
+<h1 align="center">tailremote-client</h1>
 
-TailRemote's own viewer runs in the browser, which is great for "open a link and go" but can't grab system shortcuts or decode as efficiently as a native app. This project talks to the same host, over the same protocol, from a native app.
+<p align="center">
+  A small native client for <a href="https://github.com/LewisOrton/tailremote">TailRemote</a> hosts, in the spirit of Moonlight.
+</p>
 
-Status: early, but usable on macOS. The app finds hosts on the tailnet, shows the remote desktop with hardware decode, and sends mouse and keyboard, including system shortcuts. Tested from a MacBook (macOS 26, arm64) against a Linux host running TailRemote 2.4.0. The core is plain Rust, so other platforms only need their own window, decoder and keyboard hook.
+<p align="center">
+  <a href="https://github.com/Ruivalim/tailremote-client/actions/workflows/ci.yml"><img src="https://github.com/Ruivalim/tailremote-client/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT license"></a>
+  <img src="https://img.shields.io/badge/platform-macOS%2014%2B-lightgrey.svg" alt="macOS 14+">
+</p>
+
+TailRemote's own viewer runs in the browser, which is great for "open a link and go" but can't grab system shortcuts or decode as efficiently as a native app. This project talks to the same host, over the same protocol, from a native app: a connection screen that finds hosts on your tailnet, a window with the remote desktop, and full keyboard capture (Cmd+Tab, Cmd+Space and friends go to the remote machine, not to your Mac).
 
 This is an independent project, not affiliated with TailRemote.
+
+## Features
+
+- Finds TailRemote hosts on your tailnet by itself, remembers the last one.
+- Hardware decode: the H.264 stream goes straight from the network into `AVSampleBufferDisplayLayer`, which decodes with VideoToolbox. No pixel copies in the app.
+- Mouse and keyboard as the host expects them: pointer mapped to the picture (letterboxed), keys as DOM codes, Cmd arriving as Super/Meta.
+- Full keyboard capture while the window is focused: Cmd+Tab, Cmd+Space, Mission Control, Ctrl+Arrow go to the host.
+- An escape hatch, Ctrl+Option+Shift+Q by default: releases every held key on the host, gives the keyboard back and returns to the connection screen.
+- Small: plain Rust plus Apple's frameworks through [objc2](https://github.com/madsmtm/objc2), WebRTC through [str0m](https://github.com/algesten/str0m). No Electron, no GUI toolkit.
+
+Status: early, but in daily use on macOS. Tested from a MacBook (macOS 26, arm64) against a Linux host running TailRemote 2.4.0. The core is plain Rust, so other platforms only need their own window, decoder and keyboard hook.
+
+## Install
+
+Requirements: macOS 14 or later, Rust (stable), Tailscale running on this Mac, and a TailRemote host on the same tailnet. The host refuses connections from its own machine, so the client has to run on another device.
+
+```sh
+git clone https://github.com/Ruivalim/tailremote-client
+cd tailremote-client
+make install        # builds TailRemote.app and copies it to /Applications
+```
+
+Or run it without installing: `make run` opens the connection screen, `./target/release/tailremote main` connects straight to the host called `main` (a MagicDNS name or a full `https://…:7443` URL also works).
+
+Connecting replaces whatever viewer the host had, a browser tab included.
+
+### Keyboard capture permission
+
+System shortcuts need the Accessibility permission (System Settings > Privacy & Security > Accessibility). The app explains and asks on the first connection. Capture is only active while the window is focused and connected; without the permission, normal typing still works and system shortcuts stay on the Mac.
+
+Run from a terminal instead of the app bundle, macOS attributes the permission to the terminal app.
+
+## Settings
+
+`~/Library/Application Support/tailremote/config.json`, created on first run:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `last_host` | | URL of the last host, shown first and prefilled |
+| `release_shortcut` | `"Ctrl+Option+Shift+Q"` | Escape hatch; modifiers Ctrl, Option, Shift, Cmd plus one key (`"Cmd+Ctrl+F12"`, `"Ctrl+Option+Esc"`) |
+| `capture_system_keys` | `true` | Send system shortcuts to the host (also a checkbox on the connection screen) |
+| `client_id` | random | Identifies this client to the host |
 
 ## How it works
 
@@ -14,44 +66,25 @@ The host serves an HTTPS API on the tailnet (via `tailscale serve`, port 7443 by
 
 1. Discovery: `tailscale status --json` lists peers; each online peer gets a `GET /api/status`. Whoever answers is a host.
 2. Signaling: the client builds a WebRTC offer (receive-only video plus two data channels, `input` reliable and `mouse` lossy) and `POST`s it to `/api/offer`. The answer comes back in the same response.
-3. Media: H.264 (or H.265) over WebRTC, directly over the tailnet, no STUN/TURN.
-4. Input: compact binary messages on the data channels (pointer position normalized to the display, DOM key codes for keys). See `crates/tr-core/src/input.rs`.
+3. Media: H.264 over WebRTC, directly over the tailnet, no STUN/TURN.
+4. Input: compact binary messages on the data channels (pointer position normalized to the display, DOM key codes for keys).
+
+[`docs/protocol.md`](docs/protocol.md) has the details, as read from the host's source.
 
 ## Layout
 
-- `crates/tr-core`: platform independent library. Host API, discovery, input wire format, WebRTC session ([str0m](https://github.com/algesten/str0m)).
-- `crates/tr-probe`: headless CLI used to test the core: scan the tailnet, stream for a while, dump the raw video, move the pointer.
-- `crates/tr-app`: the app (binary `tailremote`). Portable parts at the top (Annex B to AVCC, letterbox mapping, keyboard state and escape shortcut, config, connecting); macOS code in `src/platform/macos` (AppKit window, `AVSampleBufferDisplayLayer` video, `NSEvent` monitor for mouse and keys, `CGEventTap` for system shortcuts).
+- `crates/tr-core`: platform independent library. Host API, discovery, input wire format, WebRTC session.
+- `crates/tr-app`: the app (binary `tailremote`). Portable parts at the top (Annex B to AVCC, letterbox mapping, keyboard state and escape shortcut, config, connecting); macOS code in `src/platform/macos` (AppKit window, video layer, `NSEvent` monitor for mouse and keys, `CGEventTap` for system shortcuts).
+- `crates/tr-probe`: headless CLI to test the core: `make scan` lists hosts, `make probe HOST=main DURATION=5` streams and prints stats, `--dump out.h264` saves the raw stream (`ffplay out.h264` plays it), `--wiggle` moves the remote pointer in a small circle.
+- `assets/icon.svg`: the icon source; `make icon` regenerates the `.icns` and PNG from it.
 
-## Usage
+## Roadmap
 
-Requirements: Rust (stable), Tailscale running on this machine, a TailRemote host on the same tailnet. The host refuses connections from its own machine, so test from another device.
+Not done yet: audio, clipboard, multiple monitors, the host's cursor shape (the local arrow is used), H.265, Direct Network (token auth), a configurable Cmd mapping, Windows and Linux front ends, a signed and notarized build.
 
-```sh
-make setup
-make run                           # the app, starting at the connection screen
-./target/release/tailremote main   # connect straight to a host (name or URL)
-make scan                          # list hosts from the terminal
-make probe HOST=main DURATION=5    # stream for 5 s without a window and print stats
-```
+## Contributing
 
-Connecting replaces whatever viewer the host had, a browser tab included.
-
-## The macOS app
-
-The connection screen lists the hosts found on the tailnet (last used first, shown before the scan finishes) and takes a typed name or URL. In the stream window the pointer maps to the picture (letterboxed), keys go as DOM codes (Mac Cmd arrives as Super/Meta on the host), and the video goes straight from the network into `AVSampleBufferDisplayLayer`, which decodes with VideoToolbox.
-
-System shortcuts (Cmd+Tab, Cmd+Space, Mission Control, Ctrl+Arrow) need the Accessibility permission: the app explains and asks on first connect. Capture is on only while the window is focused and connected. Run from a terminal, macOS attributes the permission to the terminal app. Without it, normal typing works and system shortcuts stay on the Mac.
-
-Ctrl+Option+Shift+Q sends key-up for everything held, releases the keyboard and goes back to the connection screen.
-
-Settings live in `~/Library/Application Support/tailremote/config.json`: `last_host`, `release_shortcut` (e.g. `"Ctrl+Option+Shift+Q"`, `"Cmd+Ctrl+F12"`), `capture_system_keys`, and the `client_id` sent to the host.
-
-Not done yet: audio, clipboard, multiple monitors, the host's cursor shape (the local arrow is used), Direct Network (token auth), a configurable Cmd mapping, an `.app` bundle with signing and notarization.
-
-`./target/release/tr-probe connect <host> --dump out.h264` saves the stream; `ffplay out.h264` plays it. `--wiggle` moves the remote pointer in a small circle to check input.
-
-`make help` lists everything else. `make check` is what CI runs.
+Issues and pull requests are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). `make help` lists the development commands and `make check` is what CI runs.
 
 ## License
 

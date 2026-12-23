@@ -3,6 +3,11 @@ name = "tr-app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Native viewer for TailRemote hosts"
 
 [[bin]]
 name = "tailremote"
@@ -19,7 +24,7 @@ serde_json.workspace = true
 objc2 = "0.6"
 block2 = "0.6"
 dispatch2 = { version = "0.3", default-features = false, features = ["std", "block2", "objc2"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSGeometry", "NSObject", "NSNotification", "NSThread", "NSRunLoop", "NSDate", "NSArray", "NSEnumerator", "NSValue", "NSDictionary", "NSError", "NSAttributedString"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSGeometry", "NSObject", "NSNotification", "NSThread", "NSRunLoop", "NSDate", "NSArray", "NSData", "NSEnumerator", "NSValue", "NSDictionary", "NSError", "NSAttributedString"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-foundation", "objc2-quartz-core", "NSApplication", "NSWindow", "NSView", "NSResponder", "NSEvent", "NSGraphics", "NSRunningApplication", "NSMenu", "NSMenuItem", "NSButton", "NSControl", "NSTextField", "NSStackView", "NSLayoutConstraint", "NSFont", "NSColor", "NSButtonCell", "NSActionCell", "NSCell", "NSText", "NSScrollView", "NSClipView", "NSCursor", "NSAlert", "NSUserInterfaceLayout", "NSUserInterfaceItemIdentification", "NSLayoutAnchor", "NSAppearance", "NSImage", "NSWorkspace", "NSTrackingArea", "NSScreen"] }
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "CALayer", "CATransaction"] }
 objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "objc2-quartz-core", "objc2-core-media", "AVSampleBufferDisplayLayer", "AVSampleBufferVideoRenderer", "AVQueuedSampleBufferRendering", "AVAnimation", "block2"] }

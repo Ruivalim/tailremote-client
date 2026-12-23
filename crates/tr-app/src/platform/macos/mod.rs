@@ -21,14 +21,14 @@ use std::time::{Duration, Instant};
 
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
-use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
+use objc2::{AnyThread, MainThreadMarker};
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy, NSEvent,
-    NSEventMask, NSEventType, NSScreen,
+    NSEventMask, NSEventType, NSImage, NSScreen,
 };
-use objc2_foundation::{NSSize, NSString};
+use objc2_foundation::{NSData, NSSize, NSString};
 use tr_core::discovery::{self, DEFAULT_PORT, FoundHost};
 use tr_core::input::{Button, InputEvent};
 use tr_core::session::Notify;
@@ -115,6 +115,7 @@ pub fn run(host: Option<String>) -> ExitCode {
     };
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+    set_dock_icon(&app);
 
     let config_path = config::default_path();
     let mut config = config_path.as_deref().map(Config::load).unwrap_or_default();
@@ -167,6 +168,16 @@ pub fn run(host: Option<String>) -> ExitCode {
     app.activateIgnoringOtherApps(true);
     app.run();
     ExitCode::SUCCESS
+}
+
+/// The bundle sets the icon through Info.plist; this covers running the bare
+/// binary (`cargo run`, a terminal), which would otherwise get a generic one.
+fn set_dock_icon(app: &NSApplication) {
+    static ICON: &[u8] = include_bytes!("../../../../../assets/icon-256.png");
+    let data = NSData::with_bytes(ICON);
+    if let Some(img) = NSImage::initWithData(NSImage::alloc(), &data) {
+        unsafe { app.setApplicationIconImage(Some(&img)) };
+    }
 }
 
 // ---------------------------------------------------------------------------

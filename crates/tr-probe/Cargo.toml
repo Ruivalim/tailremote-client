@@ -3,6 +3,11 @@ name = "tr-probe"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Headless test CLI for TailRemote hosts"
 
 [dependencies]
 tr-core = { path = "../tr-core" }

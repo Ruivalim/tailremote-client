@@ -1,0 +1,29 @@
+name: release
+
+# Push a tag like v0.2.0 to build TailRemote.app and attach it to a GitHub
+# release. The build is ad-hoc signed, not notarized.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: make check
+      - run: ./scripts/bundle.sh
+      - name: Zip
+        run: ditto -c -k --keepParent target/release/TailRemote.app "TailRemote-${GITHUB_REF_NAME}-macos-arm64.zip"
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" "TailRemote-${GITHUB_REF_NAME}-macos-arm64.zip" \
+            --title "$GITHUB_REF_NAME" --generate-notes \
+            --notes "Apple Silicon, macOS 14 or later. Not notarized: after unzipping, run \`xattr -dr com.apple.quarantine TailRemote.app\` or right click > Open the first time."
