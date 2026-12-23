@@ -1,0 +1,10 @@
+[package]
+name = "tr-probe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tr-core = { path = "../tr-core" }
+log.workspace = true
+env_logger.workspace = true
