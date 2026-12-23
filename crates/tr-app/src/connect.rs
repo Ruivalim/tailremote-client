@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use tr_core::api::ApiError;
+use tr_core::api::{ApiError, Display};
 use tr_core::discovery::{self, DEFAULT_PORT, Tailnet};
 use tr_core::session::{Notify, SessionError};
 use tr_core::{Codec, HostClient, HostStatus, Session, SessionConfig};
@@ -12,9 +12,17 @@ pub struct Connected {
     pub session: Session,
     pub url: String,
     pub status: HostStatus,
-    /// Pixel size of the display being streamed, for the window size before
+    /// The display being streamed; its pixel size sizes the window before
     /// the first keyframe tells us the real one.
-    pub display_size: (u32, u32),
+    pub display: Display,
+}
+
+/// The display to stream: `wanted` when the host still has it, else the
+/// primary (a remembered monitor may have been unplugged).
+pub fn choose_display<'a>(status: &'a HostStatus, wanted: Option<&str>) -> Option<&'a Display> {
+    wanted
+        .and_then(|w| status.displays.iter().find(|d| d.id == w))
+        .or_else(|| status.primary_display())
 }
 
 /// URL for a host given as a URL (kept as is) or a tailnet peer name
@@ -58,7 +66,12 @@ pub fn describe(e: &SessionError) -> String {
 }
 
 /// Resolve, check the host, and start the session.
-pub fn connect(host: &str, client_id: &str, notify: Notify) -> Result<Connected, String> {
+pub fn connect(
+    host: &str,
+    display: Option<&str>,
+    client_id: &str,
+    notify: Notify,
+) -> Result<Connected, String> {
     let tailnet = discovery::read_tailnet().map_err(|e| e.to_string())?;
     let url = resolve_url(&tailnet, host)?;
     let local_ip = tailnet
@@ -72,8 +85,7 @@ pub fn connect(host: &str, client_id: &str, notify: Notify) -> Result<Connected,
     if status.same_device {
         return Err("the host refuses connections from its own machine".into());
     }
-    let display = status
-        .primary_display()
+    let display = choose_display(&status, display)
         .ok_or("the host reports no displays")?
         .clone();
     let session = Session::connect_with_notify(
@@ -93,7 +105,7 @@ pub fn connect(host: &str, client_id: &str, notify: Notify) -> Result<Connected,
         session,
         url,
         status,
-        display_size: (display.pixel_width, display.pixel_height),
+        display,
     })
 }
 
@@ -146,6 +158,20 @@ mod tests {
         assert!(resolve_url(&t(), "off").is_err());
         assert!(resolve_url(&t(), "nope").is_err());
         assert!(resolve_url(&t(), "nodns").unwrap_err().contains("MagicDNS"));
+    }
+
+    #[test]
+    fn chooses_the_wanted_display_or_falls_back_to_primary() {
+        let status: HostStatus = serde_json::from_str(
+            r#"{"name":"main","displays":[
+                {"id":"DP-1","primary":true},{"id":"DP-2","primary":false}]}"#,
+        )
+        .unwrap();
+        assert_eq!(choose_display(&status, Some("DP-2")).unwrap().id, "DP-2");
+        assert_eq!(choose_display(&status, None).unwrap().id, "DP-1");
+        assert_eq!(choose_display(&status, Some("gone")).unwrap().id, "DP-1");
+        let empty: HostStatus = serde_json::from_str(r#"{"name":"x"}"#).unwrap();
+        assert!(choose_display(&empty, Some("DP-1")).is_none());
     }
 
     #[test]

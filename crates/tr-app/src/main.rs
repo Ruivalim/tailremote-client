@@ -11,6 +11,7 @@ mod annexb;
 mod config;
 mod connect;
 mod geometry;
+mod hosts;
 mod keys;
 mod platform;
 

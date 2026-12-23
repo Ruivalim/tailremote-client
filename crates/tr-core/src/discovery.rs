@@ -77,6 +77,10 @@ fn cli_candidates() -> Vec<PathBuf> {
         v.push(PathBuf::from(p));
     }
     v.push(PathBuf::from("tailscale"));
+    // Apps opened from Finder get a bare PATH (/usr/bin:/bin:...), so look
+    // in the usual install places by full path too.
+    v.push(PathBuf::from("/usr/local/bin/tailscale"));
+    v.push(PathBuf::from("/opt/homebrew/bin/tailscale"));
     // The Mac App Store / standalone app ships the CLI inside the bundle.
     v.push(PathBuf::from(
         "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
@@ -84,9 +88,34 @@ fn cli_candidates() -> Vec<PathBuf> {
     v
 }
 
+/// Turn the CLI's stdout into a [`Tailnet`]. Anything that is not JSON is
+/// reported with the CLI's own first line, which says what went wrong far
+/// better than a parse error at column 1.
+fn parse_status_output(stdout: &str) -> Result<Tailnet, DiscoveryError> {
+    let trimmed = stdout.trim_start();
+    if !trimmed.starts_with('{') {
+        let first = trimmed.lines().next().unwrap_or("").trim();
+        let msg = if first.is_empty() {
+            "no output".to_string()
+        } else {
+            first.to_string()
+        };
+        return Err(DiscoveryError::Cli(msg));
+    }
+    Ok(Tailnet::parse(trimmed)?)
+}
+
 pub fn read_tailnet() -> Result<Tailnet, DiscoveryError> {
     for cli in cli_candidates() {
-        let out = match Command::new(&cli).args(["status", "--json"]).output() {
+        let out = match Command::new(&cli)
+            .args(["status", "--json"])
+            // The macOS app's binary runs as the CLI only when it thinks a
+            // shell started it; launched from an app it tries to open its
+            // GUI instead and prints an error. This forces CLI mode; other
+            // builds of the CLI ignore it.
+            .env("TAILSCALE_BE_CLI", "1")
+            .output()
+        {
             Ok(o) => o,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => return Err(DiscoveryError::Cli(e.to_string())),
@@ -96,7 +125,7 @@ pub fn read_tailnet() -> Result<Tailnet, DiscoveryError> {
                 String::from_utf8_lossy(&out.stderr).trim().to_string(),
             ));
         }
-        return Ok(Tailnet::parse(&String::from_utf8_lossy(&out.stdout))?);
+        return parse_status_output(&String::from_utf8_lossy(&out.stdout));
     }
     Err(DiscoveryError::CliNotFound)
 }
@@ -158,6 +187,34 @@ mod tests {
         let t = Tailnet::parse(SAMPLE).unwrap();
         assert_eq!(t.peer["nodekey:a"].fqdn(), Some("main.tail1.ts.net"));
         assert_eq!(t.peer["nodekey:c"].fqdn(), None);
+    }
+
+    #[test]
+    fn non_json_output_reports_the_cli_message() {
+        // What the Tailscale.app binary prints when it starts in GUI mode.
+        let err = parse_status_output(
+            "The Tailscale GUI failed to start: The operation couldn't be completed.\n\n",
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("GUI failed to start"), "{err}");
+        assert!(
+            parse_status_output("")
+                .unwrap_err()
+                .to_string()
+                .contains("no output")
+        );
+        assert!(parse_status_output("  \n").is_err());
+    }
+
+    #[test]
+    fn json_after_leading_whitespace_still_parses() {
+        let t = parse_status_output(&format!("\n  {SAMPLE}")).unwrap();
+        assert_eq!(t.me.host_name, "macbook");
+        // Starts like JSON but is broken: a parse error, not a panic.
+        assert!(matches!(
+            parse_status_output("{oops"),
+            Err(DiscoveryError::Parse(_))
+        ));
     }
 
     #[test]

@@ -26,9 +26,10 @@ use objc2::runtime::AnyObject;
 use objc2::{AnyThread, MainThreadMarker};
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy, NSEvent,
-    NSEventMask, NSEventType, NSImage, NSScreen,
+    NSEventMask, NSEventType, NSImage, NSMenu, NSScreen,
 };
 use objc2_foundation::{NSData, NSSize, NSString};
+use tr_core::api::Display;
 use tr_core::discovery::{self, DEFAULT_PORT, FoundHost};
 use tr_core::input::{Button, InputEvent};
 use tr_core::session::Notify;
@@ -37,6 +38,7 @@ use tr_core::{Session, SessionEvent};
 use crate::config::{self, Config};
 use crate::connect::{self, Connected};
 use crate::geometry;
+use crate::hosts::{self, Pick};
 use crate::keys::{KeyAction, Keyboard};
 use tap::{KeyKind, Tap};
 use ui::Ui;
@@ -76,6 +78,9 @@ struct Stream {
     url: String,
     name: String,
     display_size: (u32, u32),
+    display_id: String,
+    /// The host's displays when we connected, for the Display menu.
+    displays: Vec<Display>,
     input_ready: bool,
     last_keyframe_request: Option<Instant>,
     window_sized: bool,
@@ -97,12 +102,14 @@ struct App {
     config: Config,
     config_path: Option<PathBuf>,
     hosts: Vec<FoundHost>,
-    /// Hosts as shown: the last used host first even before a scan finishes.
-    picks: Vec<String>,
+    /// Entries on the connection screen, by button tag.
+    picks: Vec<Pick>,
     state: State,
     generation: u64,
     scanning: bool,
     tap: Option<Tap>,
+    /// Menu bar "Display" menu, filled while streaming.
+    display_menu: Retained<NSMenu>,
     wake_pending: Arc<AtomicBool>,
     /// Keeps the local event monitor alive.
     _monitor: Option<Retained<AnyObject>>,
@@ -127,7 +134,7 @@ pub fn run(host: Option<String>) -> ExitCode {
     }
 
     let ui = Ui::build(mtm);
-    ui::install_menu(mtm, &app, &ui.controller);
+    let display_menu = ui::install_menu(mtm, &app, &ui.controller);
     let video = Video::new();
     ui.video_view.setLayer(Some(video.layer()));
     ui.video_view.setWantsLayer(true);
@@ -153,13 +160,15 @@ pub fn run(host: Option<String>) -> ExitCode {
         generation: 0,
         scanning: false,
         tap: None,
+        display_menu,
         wake_pending: Arc::new(AtomicBool::new(false)),
         _monitor: monitor,
     };
     state.refresh_host_list();
+    state.fill_display_menu();
     state.ui.window.makeKeyAndOrderFront(None);
     match host {
-        Some(h) => state.connect_to(h),
+        Some(h) => state.connect_to(h, None),
         None => state.start_scan(),
     }
     APP.with(|a| *a.borrow_mut() = Some(state));
@@ -186,12 +195,12 @@ fn set_dock_icon(app: &NSApplication) {
 
 fn on_pick_host(index: isize) {
     with_app(|a| {
-        if let Some(url) = usize::try_from(index)
+        if let Some(p) = usize::try_from(index)
             .ok()
             .and_then(|i| a.picks.get(i))
             .cloned()
         {
-            a.connect_to(url);
+            a.connect_to(p.url, p.display);
         }
     });
 }
@@ -200,9 +209,13 @@ fn on_connect_typed() {
     with_app(|a| {
         let typed = a.ui.typed_url();
         if !typed.trim().is_empty() {
-            a.connect_to(typed.trim().to_string());
+            a.connect_to(typed.trim().to_string(), None);
         }
     });
+}
+
+fn on_switch_display(index: isize) {
+    with_app(|a| a.switch_display(index));
 }
 
 fn on_rescan() {
@@ -512,43 +525,14 @@ impl App {
 
 impl App {
     fn refresh_host_list(&mut self) {
-        let mut picks: Vec<String> = Vec::new();
-        let mut labels: Vec<String> = Vec::new();
-        let last = self.config.last_host.clone();
-        for h in &self.hosts {
-            let display = h
-                .status
-                .primary_display()
-                .map(|d| format!(", {}×{}", d.pixel_width, d.pixel_height))
-                .unwrap_or_default();
-            let mark = if last.as_deref() == Some(h.url.as_str()) {
-                "  (last used)"
-            } else {
-                ""
-            };
-            labels.push(format!(
-                "{} ({}{}){}",
-                h.status.name, h.status.platform, display, mark
-            ));
-            picks.push(h.url.clone());
-        }
-        // Last host first; shown even when the scan has not found it (yet).
-        if let Some(last) = last {
-            match picks.iter().position(|p| *p == last) {
-                Some(i) => {
-                    let p = picks.remove(i);
-                    let l = labels.remove(i);
-                    picks.insert(0, p);
-                    labels.insert(0, l);
-                }
-                None => {
-                    labels.insert(0, format!("{}  (last used)", short_name(&last)));
-                    picks.insert(0, last);
-                }
-            }
-        }
+        let last = self
+            .config
+            .last_host
+            .as_deref()
+            .map(|url| (url, self.config.displays.get(url).map(String::as_str)));
+        self.picks = hosts::build(&self.hosts, last);
+        let labels: Vec<String> = self.picks.iter().map(|p| p.label.clone()).collect();
         self.ui.set_hosts(self.mtm, &labels);
-        self.picks = picks;
     }
 
     fn start_scan(&mut self) {
@@ -571,6 +555,17 @@ impl App {
 
     fn on_scan(&mut self, result: Result<Vec<FoundHost>, String>) {
         self.scanning = false;
+        match &result {
+            Ok(h) => log::info!(
+                "scan: {} host(s): {}",
+                h.len(),
+                h.iter()
+                    .map(|h| h.status.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            Err(e) => log::warn!("scan failed: {e}"),
+        }
         let msg = match result {
             Ok(hosts) => {
                 let n = hosts.len();
@@ -589,21 +584,24 @@ impl App {
         }
     }
 
-    fn connect_to(&mut self, host: String) {
+    /// `display`: a display id, or `None` for the one last used on that
+    /// host (the primary when there is none).
+    fn connect_to(&mut self, host: String, display: Option<String>) {
         if !matches!(self.state, State::Picker) {
             return;
         }
+        let display = display.or_else(|| self.config.displays.get(&host).cloned());
         self.generation += 1;
         let generation = self.generation;
         self.state = State::Connecting { generation };
         self.ui.set_status(&format!(
             "Connecting to {}… (this replaces any other viewer on that host)",
-            short_name(&host)
+            hosts::short_name(&host)
         ));
         let client_id = self.config.client_id.clone();
         let notify = make_notify(self.wake_pending.clone());
         std::thread::spawn(move || {
-            let result = connect::connect(&host, &client_id, notify);
+            let result = connect::connect(&host, display.as_deref(), &client_id, notify);
             DispatchQueue::main().exec_async(move || {
                 // If the app state is gone or busy the session is dropped,
                 // which closes it on the host.
@@ -634,10 +632,19 @@ impl App {
             c.session.session_id
         );
         self.config.last_host = Some(c.url.clone());
+        self.config
+            .displays
+            .insert(c.url.clone(), c.display.id.clone());
         self.save_config();
+        let display_size = (c.display.pixel_width, c.display.pixel_height);
         let hotkey = self.config.hotkey();
+        let screen = if c.status.displays.len() > 1 {
+            format!(" ({})", hosts::display_label(&c.display))
+        } else {
+            String::new()
+        };
         self.ui.window.setTitle(&NSString::from_str(&format!(
-            "{}: {} releases the keyboard",
+            "{}{screen}: {} releases the keyboard",
             c.status.name, hotkey
         )));
         self.video.reset();
@@ -647,13 +654,16 @@ impl App {
             keyboard: Keyboard::new(hotkey),
             url: c.url,
             name: c.status.name,
-            display_size: c.display_size,
+            display_size,
+            display_id: c.display.id.clone(),
+            displays: c.status.displays,
             input_ready: false,
             last_keyframe_request: None,
             window_sized: false,
             buttons_down: Vec::new(),
         }));
-        self.fit_window(c.display_size);
+        self.fit_window(display_size);
+        self.fill_display_menu();
         if self.config.capture_system_keys {
             if tap::trusted() {
                 self.tap = Tap::install(on_tap_key);
@@ -723,11 +733,47 @@ impl App {
         self.video.reset();
         self.ui.show_video(false);
         self.ui.window.setTitle(&NSString::from_str("TailRemote"));
+        self.fill_display_menu();
         if let Some(m) = message {
             self.ui.set_status(m);
         }
         self.refresh_host_list();
         self.start_scan();
+    }
+
+    /// The Display menu lists the host's displays while streaming, with the
+    /// current one checked; it is empty otherwise.
+    fn fill_display_menu(&mut self) {
+        let (labels, current) = match &self.state {
+            State::Streaming(s) => (
+                s.displays.iter().map(hosts::display_label).collect(),
+                s.displays.iter().position(|d| d.id == s.display_id),
+            ),
+            _ => (Vec::new(), None),
+        };
+        ui::fill_display_menu(
+            self.mtm,
+            &self.display_menu,
+            &self.ui.controller,
+            &labels,
+            current,
+        );
+    }
+
+    /// Reconnect to the same host showing another display.
+    fn switch_display(&mut self, index: isize) {
+        let Some(s) = self.stream() else {
+            return;
+        };
+        let Some(d) = usize::try_from(index).ok().and_then(|i| s.displays.get(i)) else {
+            return;
+        };
+        if d.id == s.display_id {
+            return;
+        }
+        let (url, id, label) = (s.url.clone(), d.id.clone(), hosts::display_label(d));
+        self.end_stream(Some(&format!("Switching to {label}…")));
+        self.connect_to(url, Some(id));
     }
 
     fn drain_session(&mut self) {
@@ -799,30 +845,4 @@ fn close_in_background(session: Session, linger: bool) {
         }
         session.close();
     });
-}
-
-/// `main` from `https://main.tail1.ts.net:7443`; IP addresses stay whole.
-fn short_name(url: &str) -> &str {
-    let rest = url.split("://").nth(1).unwrap_or(url);
-    let host = rest.split([':', '/']).next().unwrap_or(rest);
-    if host.parse::<std::net::Ipv4Addr>().is_ok() {
-        return host;
-    }
-    host.split('.')
-        .next()
-        .filter(|s| !s.is_empty())
-        .unwrap_or(url)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::short_name;
-
-    #[test]
-    fn short_name_takes_the_first_label() {
-        assert_eq!(short_name("https://main.tail1.ts.net:7443"), "main");
-        assert_eq!(short_name("main"), "main");
-        assert_eq!(short_name("http://10.0.0.1:7443"), "10.0.0.1");
-        assert_eq!(short_name(""), "");
-    }
 }

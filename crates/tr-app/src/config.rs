@@ -1,6 +1,7 @@
 //! Settings kept between runs: last host, escape shortcut, capture switch.
 //! Stored as JSON in the platform's config directory.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -12,6 +13,8 @@ use crate::keys::Hotkey;
 pub struct Config {
     /// URL of the last host connected to, e.g. `https://main.x.ts.net:7443`.
     pub last_host: Option<String>,
+    /// Display id last used on each host, keyed by host URL.
+    pub displays: BTreeMap<String, String>,
     /// Escape shortcut, e.g. `Ctrl+Option+Shift+Q`.
     pub release_shortcut: String,
     /// Capture system shortcuts (Cmd+Tab...) while the window has focus.
@@ -24,6 +27,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             last_host: None,
+            displays: BTreeMap::new(),
             release_shortcut: Hotkey::default().to_string(),
             capture_system_keys: true,
             client_id: String::new(),
@@ -116,6 +120,8 @@ mod tests {
             last_host: Some("https://main.x.ts.net:7443".into()),
             ..Config::default()
         };
+        c.displays
+            .insert("https://main.x.ts.net:7443".into(), "DP-2".into());
         assert!(c.ensure_client_id());
         assert!(!c.ensure_client_id(), "second call keeps the id");
         c.save(&p).unwrap();

@@ -32,6 +32,11 @@ define_class!(
             super::on_connect_typed();
         }
 
+        #[unsafe(method(switchDisplay:))]
+        fn switch_display(&self, sender: &NSMenuItem) {
+            super::on_switch_display(sender.tag());
+        }
+
         #[unsafe(method(rescan:))]
         fn rescan(&self, _sender: &AnyObject) {
             super::on_rescan();
@@ -274,9 +279,14 @@ impl Ui {
     }
 }
 
-/// Minimal menu bar: Quit (Cmd+Q) and an Edit menu so copy and paste work in
-/// the URL field.
-pub fn install_menu(mtm: MainThreadMarker, app: &NSApplication, controller: &Controller) {
+/// Minimal menu bar: Quit (Cmd+Q), an Edit menu so copy and paste work in
+/// the URL field, and a Display menu (returned) to switch screens while
+/// connected.
+pub fn install_menu(
+    mtm: MainThreadMarker,
+    app: &NSApplication,
+    controller: &Controller,
+) -> Retained<NSMenu> {
     let item = |title: &str, action: Option<objc2::runtime::Sel>, key: &str| unsafe {
         NSMenuItem::initWithTitle_action_keyEquivalent(
             NSMenuItem::alloc(mtm),
@@ -308,5 +318,52 @@ pub fn install_menu(mtm: MainThreadMarker, app: &NSApplication, controller: &Con
     edit_item.setSubmenu(Some(&edit));
     bar.addItem(&edit_item);
 
+    let display = NSMenu::initWithTitle(NSMenu::alloc(mtm), &ns("Display"));
+    let display_item = item("Display", None, "");
+    display_item.setSubmenu(Some(&display));
+    bar.addItem(&display_item);
+
     app.setMainMenu(Some(&bar));
+    display
+}
+
+/// Replace the Display menu's items; `current` gets a check mark. Items have
+/// no key equivalents: while connected every key belongs to the host.
+pub fn fill_display_menu(
+    mtm: MainThreadMarker,
+    menu: &NSMenu,
+    controller: &Controller,
+    labels: &[String],
+    current: Option<usize>,
+) {
+    menu.removeAllItems();
+    if labels.is_empty() {
+        let none = unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &ns("Not connected"),
+                None,
+                &ns(""),
+            )
+        };
+        none.setEnabled(false);
+        menu.addItem(&none);
+        return;
+    }
+    for (i, label) in labels.iter().enumerate() {
+        let it = unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &ns(label),
+                Some(sel!(switchDisplay:)),
+                &ns(""),
+            )
+        };
+        unsafe { it.setTarget(Some(controller)) };
+        it.setTag(i as isize);
+        if current == Some(i) {
+            it.setState(NSControlStateValueOn);
+        }
+        menu.addItem(&it);
+    }
 }
