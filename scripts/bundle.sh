@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Wrap the release binary in target/release/TailRemote.app, ad-hoc signed.
-# A bundle with a stable identity keeps the Accessibility permission on the
-# app itself instead of on whatever terminal launched it.
+# As a bundle, the Accessibility permission belongs to the app instead of to
+# whatever terminal launched it. Ad-hoc signatures are identified by hash, so
+# each rebuild needs the permission again (make install resets it).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

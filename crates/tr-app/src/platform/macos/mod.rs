@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use block2::RcBlock;
-use dispatch2::DispatchQueue;
+use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{AnyThread, MainThreadMarker};
@@ -108,6 +108,8 @@ struct App {
     generation: u64,
     scanning: bool,
     tap: Option<Tap>,
+    /// The user said "Not now" to the Accessibility explanation.
+    trust_declined: bool,
     /// Menu bar "Display" menu, filled while streaming.
     display_menu: Retained<NSMenu>,
     wake_pending: Arc<AtomicBool>,
@@ -160,6 +162,7 @@ pub fn run(host: Option<String>) -> ExitCode {
         generation: 0,
         scanning: false,
         tap: None,
+        trust_declined: false,
         display_menu,
         wake_pending: Arc::new(AtomicBool::new(false)),
         _monitor: monitor,
@@ -226,9 +229,15 @@ fn on_toggle_capture(on: bool) {
     with_app(|a| {
         a.config.capture_system_keys = on;
         a.save_config();
+        if on {
+            // Ticking the box again is asking again.
+            a.trust_declined = false;
+        } else {
+            a.tap = None;
+        }
     });
     if on {
-        explain_and_request_trust();
+        ask_trust_then_capture();
     }
 }
 
@@ -245,11 +254,21 @@ fn on_focus_lost() {
     }
 }
 
-/// Explain why the Accessibility permission is needed, then let macOS show
-/// its own prompt. Runs a modal alert, so never call it with the app state
-/// borrowed.
-fn explain_and_request_trust() {
+/// How long to keep checking for the permission after sending the user to
+/// System Settings.
+const TRUST_WATCH: Duration = Duration::from_secs(120);
+
+/// Turn capture on now if allowed; otherwise explain, let macOS show its own
+/// prompt, and keep checking so capture starts as soon as the switch is
+/// flipped, without reconnecting. Runs a modal alert, so never call it with
+/// the app state borrowed. "Not now" holds until the app quits or the
+/// checkbox is ticked again.
+fn ask_trust_then_capture() {
     if tap::trusted() {
+        with_app(App::ensure_tap);
+        return;
+    }
+    if with_app(|a| a.trust_declined).unwrap_or(true) {
         return;
     }
     let Some(mtm) = MainThreadMarker::new() else {
@@ -264,14 +283,38 @@ fn explain_and_request_trust() {
          remote machine, macOS needs to let TailRemote see keyboard events before the \
          system does (Privacy & Security > Accessibility).\n\nCapture is only active while \
          the TailRemote window is focused and connected. Without it, regular typing still \
-         works and system shortcuts stay on this Mac.\n\nIf you run tailremote from a \
-         terminal, macOS lists the terminal app instead. You may need to restart \
-         TailRemote after allowing it.",
+         works and system shortcuts stay on this Mac.\n\nIf TailRemote is already switched \
+         on there, that permission belongs to an older build: remove it with the minus \
+         button and allow it again. Run from a terminal, macOS lists the terminal app \
+         instead.",
     ));
     alert.addButtonWithTitle(&NSString::from_str("Continue"));
     alert.addButtonWithTitle(&NSString::from_str("Not now"));
-    if alert.runModal() == NSAlertFirstButtonReturn {
-        tap::request_trust();
+    if alert.runModal() != NSAlertFirstButtonReturn {
+        with_app(|a| a.trust_declined = true);
+        return;
+    }
+    tap::request_trust();
+    watch_trust(Instant::now() + TRUST_WATCH);
+}
+
+/// Check once a second until the permission shows up or `until` passes.
+fn watch_trust(until: Instant) {
+    if tap::trusted() {
+        log::info!("Accessibility permission granted");
+        with_app(App::ensure_tap);
+        return;
+    }
+    if Instant::now() >= until {
+        log::info!("stopped waiting for the Accessibility permission");
+        return;
+    }
+    let when = DispatchTime::NOW.time(1_000_000_000);
+    if DispatchQueue::main()
+        .after(when, move || watch_trust(until))
+        .is_err()
+    {
+        log::warn!("could not schedule the permission check");
     }
 }
 
@@ -666,27 +709,29 @@ impl App {
         self.fill_display_menu();
         if self.config.capture_system_keys {
             if tap::trusted() {
-                self.tap = Tap::install(on_tap_key);
-                if self.tap.is_none() {
-                    log::warn!("could not install the keyboard tap");
-                }
+                self.ensure_tap();
             } else {
                 // Ask after this borrow ends: the alert is modal.
-                DispatchQueue::main().exec_async(|| {
-                    explain_and_request_trust();
-                    with_app(|a| {
-                        if a.tap.is_none()
-                            && a.config.capture_system_keys
-                            && matches!(a.state, State::Streaming(_))
-                            && tap::trusted()
-                        {
-                            a.tap = Tap::install(on_tap_key);
-                        }
-                    });
-                });
+                DispatchQueue::main().exec_async(ask_trust_then_capture);
             }
         }
         self.drain_session();
+    }
+
+    /// Install the keyboard tap if capture is wanted, allowed and useful
+    /// (connected), and not already on.
+    fn ensure_tap(&mut self) {
+        if self.tap.is_some()
+            || !self.config.capture_system_keys
+            || !matches!(self.state, State::Streaming(_))
+            || !tap::trusted()
+        {
+            return;
+        }
+        self.tap = Tap::install(on_tap_key);
+        if self.tap.is_none() {
+            log::warn!("could not install the keyboard tap");
+        }
     }
 
     /// Size the window to the video's aspect, as large as fits on screen.

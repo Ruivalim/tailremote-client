@@ -49,6 +49,8 @@ System shortcuts need the Accessibility permission (System Settings > Privacy & 
 
 Run from a terminal instead of the app bundle, macOS attributes the permission to the terminal app.
 
+The build is ad-hoc signed, which macOS identifies by hash: after installing a new build the permission has to be given again. `make install` clears the old entry so the app asks cleanly. If TailRemote shows as allowed but capture does not work, remove it from the list with the minus button and allow it again.
+
 ## Settings
 
 `~/Library/Application Support/tailremote/config.json`, created on first run:

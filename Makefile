@@ -101,10 +101,14 @@ app: build ## Build target/release/TailRemote.app, ad-hoc signed (macOS)
 	./scripts/bundle.sh
 
 .PHONY: install
-install: app ## Copy TailRemote.app to /Applications (macOS)
+install: app ## Copy TailRemote.app to /Applications (macOS); macOS asks for Accessibility again
 	@echo "$(GREEN)▸ install$(RESET)"
 	rm -rf /Applications/TailRemote.app
 	cp -R target/release/TailRemote.app /Applications/
+	@# Ad-hoc signed builds are told apart by hash, so the Accessibility grant
+	@# of the previous build does not cover this one. Drop the stale entry so
+	@# the app asks cleanly instead of showing a switch that does nothing.
+	-tccutil reset Accessibility io.github.ruivalim.tailremote-client
 
 .PHONY: clean
 clean: ## Remove build output
