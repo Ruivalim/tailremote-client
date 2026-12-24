@@ -110,6 +110,11 @@ install: app ## Copy TailRemote.app to /Applications (macOS); macOS asks for Acc
 	@# the app asks cleanly instead of showing a switch that does nothing.
 	-tccutil reset Accessibility io.github.ruivalim.tailremote-client
 
+.PHONY: pad-install
+pad-install: ## Build tr-pad on HOST over ssh and run it there as a systemd user service
+	@echo "$(GREEN)▸ pad-install $(HOST)$(RESET)"
+	./scripts/pad-install.sh $(HOST)
+
 .PHONY: clean
 clean: ## Remove build output
 	@echo "$(GREEN)▸ clean$(RESET)"

@@ -13,6 +13,7 @@ mod connect;
 mod geometry;
 mod hosts;
 mod keys;
+mod pads;
 mod platform;
 
 fn main() -> std::process::ExitCode {

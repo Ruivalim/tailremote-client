@@ -46,3 +46,12 @@ Mods: shift 1, ctrl 2, alt 4, meta 8.
 Text control messages from client: `request-keyframe`, `video-ready`.
 
 Host to client: binary messages start with an op byte (`0x10` cursor embedded, `0x11` cursor shape, `0x12` clipboard text, `0x13` clipboard files, `0x14` SAS result, `0x15` rich clipboard, `0x16` host update state). Text messages: `session-replaced`, `display-configuration-changed`, `direction-switched`.
+
+## Gamepad side channel (this project, not TailRemote)
+
+The host has no gamepad support, so controllers go to `tr-pad` (`crates/tr-pad`), a separate daemon on the host, over UDP on the tailnet, port 7444 by default. Each datagram is 32 bytes and carries the full state of one pad; the layout is documented and pinned by tests in `crates/tr-core/src/pad.rs`.
+
+- The client sends on every change and at least every 100 ms. The daemon releases everything after 500 ms of silence, and removes a pad on a packet with the connected flag clear (sent three times) or after 10 minutes idle.
+- `session` (random per client run) plus `seq` drop reordered and duplicate datagrams; a new session starts over.
+- The daemon creates a uinput device with the ids of a wired Xbox 360 pad (045e:028e) and the button and axis codes of the kernel's xpad driver, which is what Steam and SDL map.
+

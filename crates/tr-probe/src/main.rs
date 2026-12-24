@@ -3,11 +3,13 @@
 //!   tr-probe scan
 //!   tr-probe connect <host-url-or-name> [--seconds N] [--dump out.h264]
 //!                    [--display ID] [--h265] [--wiggle]
+//!   tr-probe pad <host-name-or-ip> [--port N]
 //!
 //! `connect` streams for N seconds, reports frame counts and can dump the raw
 //! Annex B stream to a file (playable with ffplay/ffprobe). `--wiggle` moves
 //! the remote pointer in a small circle around the screen centre, to check
-//! the input path end to end.
+//! the input path end to end. `pad` talks to `tr-pad` on the host: it holds
+//! A for a second, sweeps the left stick, then disconnects the pad.
 
 use std::fs::File;
 use std::io::Write;
@@ -21,7 +23,7 @@ use tr_core::{Codec, HostClient, Session, SessionConfig, SessionEvent};
 fn usage() -> ExitCode {
     eprintln!(
         "usage:\n  tr-probe scan\n  tr-probe connect <host> [--seconds N] [--dump FILE] \
-         [--display ID] [--h265] [--wiggle]"
+         [--display ID] [--h265] [--wiggle]\n  tr-probe pad <host> [--port N]"
     );
     ExitCode::from(2)
 }
@@ -32,6 +34,7 @@ fn main() -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some("scan") => scan(),
         Some("connect") if args.len() >= 2 => connect(&args[1], &args[2..]),
+        Some("pad") if args.len() >= 2 => pad(&args[1], &args[2..]),
         _ => return usage(),
     };
     match result {
@@ -88,6 +91,60 @@ fn resolve_url(host: &str) -> Res2<String> {
 }
 
 type Res2<T> = Result<T, Box<dyn std::error::Error>>;
+
+fn pad(host: &str, rest: &[String]) -> Res {
+    use std::net::{ToSocketAddrs, UdpSocket};
+    use tr_core::pad::{self, Packet, PadState, buttons};
+
+    let port = match rest {
+        [] => pad::DEFAULT_PORT,
+        [flag, v] if flag == "--port" => v.parse()?,
+        _ => return Err("usage: tr-probe pad <host> [--port N]".into()),
+    };
+    // A bare tailnet name resolves through MagicDNS like any other.
+    let addr = (host, port)
+        .to_socket_addrs()?
+        .find(|a| a.is_ipv4())
+        .ok_or_else(|| format!("{host} has no IPv4 address"))?;
+    let sock = UdpSocket::bind("0.0.0.0:0")?;
+    let session = std::process::id();
+    let mut seq = 0u32;
+    let mut send = |state: Option<PadState>| -> std::io::Result<()> {
+        seq += 1;
+        let p = Packet {
+            index: 0,
+            state,
+            session,
+            seq,
+        };
+        sock.send_to(&p.encode(), addr).map(|_| ())
+    };
+    eprintln!("sending to {addr}: A held 1 s, left stick sweep 2 s, then disconnect");
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(3) {
+        let t = start.elapsed().as_secs_f32();
+        let state = if t < 1.0 {
+            PadState {
+                buttons: buttons::A,
+                ..PadState::NEUTRAL
+            }
+        } else {
+            let a = (t - 1.0) * std::f32::consts::PI;
+            PadState {
+                lx: pad::axis(a.cos()),
+                ly: pad::axis(a.sin()),
+                ..PadState::NEUTRAL
+            }
+        };
+        send(Some(state))?;
+        std::thread::sleep(Duration::from_millis(16));
+    }
+    for _ in 0..3 {
+        send(None)?;
+    }
+    eprintln!("done");
+    Ok(())
+}
 
 fn connect(host: &str, rest: &[String]) -> Res {
     let mut seconds = 10u64;

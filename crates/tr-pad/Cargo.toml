@@ -1,0 +1,18 @@
+[package]
+name = "tr-pad"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Host daemon that turns gamepad packets from the TailRemote client into a virtual Xbox 360 pad (Linux, uinput)"
+
+[dependencies]
+tr-core = { path = "../tr-core" }
+log.workspace = true
+env_logger.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"

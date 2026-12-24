@@ -6,12 +6,14 @@
 //! AppKit callbacks, the event tap, and blocks dispatched from worker
 //! threads reach it through [`with_app`].
 
+mod gamepad;
 pub mod keymap;
 mod tap;
 mod ui;
 mod video;
 
 use std::cell::RefCell;
+use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::ptr::NonNull;
@@ -28,7 +30,7 @@ use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy, NSEvent,
     NSEventMask, NSEventType, NSImage, NSMenu, NSScreen,
 };
-use objc2_foundation::{NSData, NSSize, NSString};
+use objc2_foundation::{NSData, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSTimer};
 use tr_core::api::Display;
 use tr_core::discovery::{self, DEFAULT_PORT, FoundHost};
 use tr_core::input::{Button, InputEvent};
@@ -40,6 +42,7 @@ use crate::connect::{self, Connected};
 use crate::geometry;
 use crate::hosts::{self, Pick};
 use crate::keys::{KeyAction, Keyboard};
+use crate::pads::{self, PadSender};
 use tap::{KeyKind, Tap};
 use ui::Ui;
 use video::{Push, Video};
@@ -87,6 +90,25 @@ struct Stream {
     /// Mouse buttons the host has seen go down; their up is always sent,
     /// even when the pointer left the picture.
     buttons_down: Vec<Button>,
+    /// Controllers to `tr-pad` on the host, when enabled and the host's IP
+    /// is known.
+    pad: Option<PadLink>,
+}
+
+struct PadLink {
+    sender: PadSender,
+    socket: UdpSocket,
+    addr: SocketAddr,
+}
+
+impl PadLink {
+    fn send(&self, packets: Vec<tr_core::pad::Packet>) {
+        for p in packets {
+            if let Err(e) = self.socket.send_to(&p.encode(), self.addr) {
+                log::debug!("gamepad send to {}: {e}", self.addr);
+            }
+        }
+    }
 }
 
 enum State {
@@ -110,6 +132,8 @@ struct App {
     tap: Option<Tap>,
     /// The user said "Not now" to the Accessibility explanation.
     trust_declined: bool,
+    /// Polls the controllers while streaming.
+    pad_timer: Option<Retained<NSTimer>>,
     /// Menu bar "Display" menu, filled while streaming.
     display_menu: Retained<NSMenu>,
     wake_pending: Arc<AtomicBool>,
@@ -163,6 +187,7 @@ pub fn run(host: Option<String>) -> ExitCode {
         scanning: false,
         tap: None,
         trust_declined: false,
+        pad_timer: None,
         display_menu,
         wake_pending: Arc::new(AtomicBool::new(false)),
         _monitor: monitor,
@@ -704,7 +729,9 @@ impl App {
             last_keyframe_request: None,
             window_sized: false,
             buttons_down: Vec::new(),
+            pad: self.pad_link(c.host_ip),
         }));
+        self.start_pads();
         self.fit_window(display_size);
         self.fill_display_menu();
         if self.config.capture_system_keys {
@@ -716,6 +743,67 @@ impl App {
             }
         }
         self.drain_session();
+    }
+
+    fn pad_link(&self, host_ip: Option<IpAddr>) -> Option<PadLink> {
+        if !self.config.gamepad {
+            return None;
+        }
+        let Some(ip) = host_ip else {
+            log::info!("gamepad off: the host's tailnet address is unknown");
+            return None;
+        };
+        let socket =
+            match UdpSocket::bind("0.0.0.0:0").and_then(|s| s.set_nonblocking(true).map(|()| s)) {
+                Ok(s) => s,
+                Err(e) => {
+                    log::warn!("gamepad off: {e}");
+                    return None;
+                }
+            };
+        let addr = SocketAddr::new(ip, self.config.gamepad_port);
+        log::info!("gamepads go to tr-pad at udp {addr}");
+        Some(PadLink {
+            sender: PadSender::new(PadSender::random_session()),
+            socket,
+            addr,
+        })
+    }
+
+    fn start_pads(&mut self) {
+        if self.pad_timer.is_some() || !self.stream().is_some_and(|s| s.pad.is_some()) {
+            return;
+        }
+        gamepad::set_system_gestures(false);
+        let block = RcBlock::new(|_t: NonNull<NSTimer>| {
+            with_app(App::pad_tick);
+        });
+        let timer = unsafe {
+            NSTimer::scheduledTimerWithTimeInterval_repeats_block(1.0 / 120.0, true, &block)
+        };
+        // Keep polling while a menu is open or the window is being resized.
+        unsafe { NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
+        self.pad_timer = Some(timer);
+    }
+
+    fn stop_pads(&mut self) {
+        if let Some(t) = self.pad_timer.take() {
+            t.invalidate();
+            gamepad::set_system_gestures(true);
+        }
+    }
+
+    fn pad_tick(&mut self) {
+        let focused = self.capturing();
+        let Some(link) = self.stream().and_then(|s| s.pad.as_mut()) else {
+            return;
+        };
+        let mut states = gamepad::read();
+        if !focused {
+            states = pads::at_rest(&states);
+        }
+        let packets = link.sender.tick(Instant::now(), &states);
+        link.send(packets);
     }
 
     /// Install the keyboard tap if capture is wanted, allowed and useful
@@ -768,9 +856,14 @@ impl App {
         self.generation += 1;
         let old = std::mem::replace(&mut self.state, State::Picker);
         self.tap = None;
+        self.stop_pads();
         if let State::Streaming(mut s) = old {
             for e in s.keyboard.release_all() {
                 s.session.send_input(e);
+            }
+            if let Some(mut link) = s.pad.take() {
+                let packets = link.sender.disconnect_all();
+                link.send(packets);
             }
             log::info!("leaving {} ({})", s.name, s.url);
             close_in_background(s.session, true);

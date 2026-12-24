@@ -24,6 +24,7 @@ This is an independent project, not affiliated with TailRemote.
 - Hardware decode: the H.264 stream goes straight from the network into `AVSampleBufferDisplayLayer`, which decodes with VideoToolbox. No pixel copies in the app.
 - Mouse and keyboard as the host expects them: pointer mapped to the picture (letterboxed), keys as DOM codes, Cmd arriving as Super/Meta.
 - Full keyboard capture while the window is focused: Cmd+Tab, Cmd+Space, Mission Control, Ctrl+Arrow go to the host.
+- Gamepads: controllers paired with the Mac show up on a Linux host as Xbox 360 pads, through a small companion daemon (TailRemote itself has no gamepad support). See [Gamepads](#gamepads).
 - An escape hatch, Ctrl+Option+Shift+Q by default: releases every held key on the host, gives the keyboard back and returns to the connection screen.
 - Small: plain Rust plus Apple's frameworks through [objc2](https://github.com/madsmtm/objc2), WebRTC through [str0m](https://github.com/algesten/str0m). No Electron, no GUI toolkit.
 
@@ -51,6 +52,25 @@ Run from a terminal instead of the app bundle, macOS attributes the permission t
 
 The build is ad-hoc signed, which macOS identifies by hash: after installing a new build the permission has to be given again. `make install` clears the old entry so the app asks cleanly. If TailRemote shows as allowed but capture does not work, remove it from the list with the minus button and allow it again.
 
+## Gamepads
+
+TailRemote's host ignores controllers, so this project brings its own path: the app reads any controller macOS knows (Xbox, DualShock, DualSense, Switch Pro, MFi) through GameController.framework and sends its state over UDP on the tailnet to `tr-pad`, a small daemon on the host that creates a virtual Xbox 360 pad with uinput. Steam and SDL games see a regular wired Xbox 360 controller. Up to four controllers.
+
+The host side is Linux only for now. `tr-pad` needs write access to `/dev/uinput`; Steam's udev rules (`steam-devices`, or Steam itself on most distros) already grant it to the logged in user. Otherwise add a rule like `KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess"`.
+
+Install on the host:
+
+```sh
+cargo install --git https://github.com/Ruivalim/tailremote-client --root ~/.local tr-pad
+curl -fsSLo ~/.config/systemd/user/tr-pad.service --create-dirs \
+  https://raw.githubusercontent.com/Ruivalim/tailremote-client/main/contrib/tr-pad.service
+systemctl --user enable --now tr-pad
+```
+
+Or from a checkout on the Mac, over SSH: `make pad-install HOST=<host>`. `./target/release/tr-probe pad <host>` presses A and sweeps the left stick, to check the host side without the app.
+
+The controller goes to the host only while the TailRemote window is focused and connected; otherwise the host sees it at rest. While connected, the Home, Menu and Options buttons go to the host instead of opening macOS overlays. Not done yet: rumble, motion and touchpad, and Windows or macOS hosts.
+
 ## Settings
 
 `~/Library/Application Support/tailremote/config.json`, created on first run:
@@ -61,6 +81,9 @@ The build is ad-hoc signed, which macOS identifies by hash: after installing a n
 | `release_shortcut` | `"Ctrl+Option+Shift+Q"` | Escape hatch; modifiers Ctrl, Option, Shift, Cmd plus one key (`"Cmd+Ctrl+F12"`, `"Ctrl+Option+Esc"`) |
 | `capture_system_keys` | `true` | Send system shortcuts to the host (also a checkbox on the connection screen) |
 | `client_id` | random | Identifies this client to the host |
+| `displays` | | Display last used on each host |
+| `gamepad` | `true` | Send controllers to `tr-pad` on the host |
+| `gamepad_port` | `7444` | UDP port `tr-pad` listens on |
 
 ## How it works
 
@@ -77,12 +100,13 @@ The host serves an HTTPS API on the tailnet (via `tailscale serve`, port 7443 by
 
 - `crates/tr-core`: platform independent library. Host API, discovery, input wire format, WebRTC session.
 - `crates/tr-app`: the app (binary `tailremote`). Portable parts at the top (Annex B to AVCC, letterbox mapping, keyboard state and escape shortcut, config, connecting); macOS code in `src/platform/macos` (AppKit window, video layer, `NSEvent` monitor for mouse and keys, `CGEventTap` for system shortcuts).
+- `crates/tr-pad`: the host's gamepad daemon (Linux, uinput).
 - `crates/tr-probe`: headless CLI to test the core: `make scan` lists hosts, `make probe HOST=main DURATION=5` streams and prints stats, `--dump out.h264` saves the raw stream (`ffplay out.h264` plays it), `--wiggle` moves the remote pointer in a small circle.
 - `assets/icon.svg`: the icon source; `make icon` regenerates the `.icns` and PNG from it.
 
 ## Roadmap
 
-Not done yet: audio, clipboard, multiple monitors, the host's cursor shape (the local arrow is used), H.265, Direct Network (token auth), a configurable Cmd mapping, Windows and Linux front ends, a signed and notarized build.
+Not done yet: audio, clipboard, gamepad rumble, the host's cursor shape (the local arrow is used), H.265, Direct Network (token auth), a configurable Cmd mapping, Windows and Linux front ends, a signed and notarized build.
 
 ## Contributing
 

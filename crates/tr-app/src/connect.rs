@@ -1,6 +1,7 @@
 //! Turning "main" or a URL into a running session. Blocking: call it from a
 //! worker thread, never the UI thread.
 
+use std::net::IpAddr;
 use std::time::Duration;
 
 use tr_core::api::{ApiError, Display};
@@ -15,6 +16,22 @@ pub struct Connected {
     /// The display being streamed; its pixel size sizes the window before
     /// the first keyframe tells us the real one.
     pub display: Display,
+    /// The host's tailnet IPv4, for the gamepad side channel.
+    pub host_ip: Option<IpAddr>,
+}
+
+/// Tailnet IPv4 of the peer a host URL points at (by MagicDNS name or by
+/// IP literal).
+pub fn peer_ip(tailnet: &Tailnet, url: &str) -> Option<IpAddr> {
+    let rest = url.split("://").nth(1).unwrap_or(url);
+    let host = rest.split([':', '/']).next()?;
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return Some(ip);
+    }
+    tailnet
+        .online_peers()
+        .find(|n| n.fqdn().is_some_and(|f| f.eq_ignore_ascii_case(host)))
+        .and_then(|n| n.ipv4())
 }
 
 /// The display to stream: `wanted` when the host still has it, else the
@@ -101,11 +118,13 @@ pub fn connect(
         Some(notify),
     )
     .map_err(|e| describe(&e))?;
+    let host_ip = peer_ip(&tailnet, &url);
     Ok(Connected {
         session,
         url,
         status,
         display,
+        host_ip,
     })
 }
 
@@ -172,6 +191,31 @@ mod tests {
         assert_eq!(choose_display(&status, Some("gone")).unwrap().id, "DP-1");
         let empty: HostStatus = serde_json::from_str(r#"{"name":"x"}"#).unwrap();
         assert!(choose_display(&empty, Some("DP-1")).is_none());
+    }
+
+    #[test]
+    fn peer_ip_from_name_or_literal() {
+        assert_eq!(
+            peer_ip(&t(), "https://main.t.ts.net:7443")
+                .unwrap()
+                .to_string(),
+            "100.1.1.2"
+        );
+        assert_eq!(
+            peer_ip(&t(), "https://MAIN.t.ts.net:7443/")
+                .unwrap()
+                .to_string(),
+            "100.1.1.2"
+        );
+        assert_eq!(
+            peer_ip(&t(), "http://100.9.9.9:7443").unwrap().to_string(),
+            "100.9.9.9"
+        );
+        assert!(
+            peer_ip(&t(), "https://mainframe.t.ts.net:7443").is_none(),
+            "no IPs"
+        );
+        assert!(peer_ip(&t(), "https://unknown.t.ts.net:7443").is_none());
     }
 
     #[test]
