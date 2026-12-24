@@ -23,6 +23,10 @@ pub struct Config {
     pub client_id: String,
     /// Play the host's audio.
     pub audio: bool,
+    /// 30 fps and 3 Mbps instead of the best the host can do.
+    pub data_saver: bool,
+    /// Keep the session toolbar on screen instead of hiding it.
+    pub toolbar_pinned: bool,
     /// Send controllers to `tr-pad` on the host.
     pub gamepad: bool,
     /// UDP port `tr-pad` listens on.
@@ -38,6 +42,8 @@ impl Default for Config {
             capture_system_keys: true,
             client_id: String::new(),
             audio: true,
+            data_saver: false,
+            toolbar_pinned: false,
             gamepad: true,
             gamepad_port: tr_core::pad::DEFAULT_PORT,
         }

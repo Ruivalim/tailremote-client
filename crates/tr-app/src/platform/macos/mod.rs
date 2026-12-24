@@ -7,6 +7,7 @@
 //! threads reach it through [`with_app`].
 
 mod audio;
+mod bar;
 mod gamepad;
 pub mod keymap;
 mod tap;
@@ -20,6 +21,7 @@ use std::process::ExitCode;
 use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Sender};
 use std::time::{Duration, Instant};
 
 use block2::RcBlock;
@@ -28,14 +30,16 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{AnyThread, MainThreadMarker};
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy, NSEvent,
-    NSEventMask, NSEventType, NSImage, NSMenu, NSScreen,
+    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy, NSButton,
+    NSEvent, NSEventMask, NSEventType, NSImage, NSMenu, NSScreen, NSWindowStyleMask,
 };
-use objc2_foundation::{NSData, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSTimer};
-use tr_core::api::Display;
+use objc2_foundation::{
+    NSData, NSPoint, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSTimer,
+};
+use tr_core::api::{Display, StreamMode};
 use tr_core::discovery::{self, DEFAULT_PORT, FoundHost};
 use tr_core::input::{Button, InputEvent};
-use tr_core::session::Notify;
+use tr_core::session::{Notify, SessionControl};
 use tr_core::{Session, SessionEvent};
 
 use crate::config::{self, Config};
@@ -44,6 +48,7 @@ use crate::geometry;
 use crate::hosts::{self, Pick};
 use crate::keys::{KeyAction, Keyboard};
 use crate::pads::{self, PadSender};
+use crate::reveal::Reveal;
 use tap::{KeyKind, Tap};
 use ui::Ui;
 use video::{Push, Video};
@@ -96,6 +101,17 @@ struct Stream {
     pad: Option<PadLink>,
     /// The host's audio, when enabled and an output device opened.
     audio: Option<audio::Player>,
+    /// Whether the session carries audio at all; without it, unmuting
+    /// needs a new session.
+    has_audio: bool,
+    /// Changes to the running session, applied in order by a worker.
+    changes: Sender<Change>,
+}
+
+/// Something to change on the host while streaming.
+enum Change {
+    Mode(StreamMode),
+    Display(String, StreamMode),
 }
 
 struct PadLink {
@@ -137,6 +153,10 @@ struct App {
     trust_declined: bool,
     /// Polls the controllers while streaming.
     pad_timer: Option<Retained<NSTimer>>,
+    /// When the toolbar shows while streaming.
+    reveal: Reveal,
+    /// A toolbar menu is open: keys belong to it, not to the host.
+    menu_open: bool,
     /// Menu bar "Display" menu, filled while streaming.
     display_menu: Retained<NSMenu>,
     wake_pending: Arc<AtomicBool>,
@@ -191,6 +211,8 @@ pub fn run(host: Option<String>) -> ExitCode {
         tap: None,
         trust_declined: false,
         pad_timer: None,
+        reveal: Reveal::new(false, Instant::now()),
+        menu_open: false,
         display_menu,
         wake_pending: Arc::new(AtomicBool::new(false)),
         _monitor: monitor,
@@ -210,12 +232,15 @@ pub fn run(host: Option<String>) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn app_icon() -> Option<Retained<NSImage>> {
+    static ICON: &[u8] = include_bytes!("../../../../../assets/icon-256.png");
+    NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(ICON))
+}
+
 /// The bundle sets the icon through Info.plist; this covers running the bare
 /// binary (`cargo run`, a terminal), which would otherwise get a generic one.
 fn set_dock_icon(app: &NSApplication) {
-    static ICON: &[u8] = include_bytes!("../../../../../assets/icon-256.png");
-    let data = NSData::with_bytes(ICON);
-    if let Some(img) = NSImage::initWithData(NSImage::alloc(), &data) {
+    if let Some(img) = app_icon() {
         unsafe { app.setApplicationIconImage(Some(&img)) };
     }
 }
@@ -247,6 +272,79 @@ fn on_connect_typed() {
 
 fn on_switch_display(index: isize) {
     with_app(|a| a.switch_display(index));
+}
+
+fn on_toggle_pin() {
+    with_app(|a| {
+        let pinned = !a.config.toolbar_pinned;
+        a.config.toolbar_pinned = pinned;
+        a.save_config();
+        a.reveal.set_pinned(pinned, Instant::now());
+        a.update_bar();
+    });
+    bar_tick();
+}
+
+fn on_reveal_bar() {
+    with_app(|a| {
+        a.reveal.show(Instant::now());
+        a.update_bar();
+    });
+    bar_tick();
+}
+
+fn on_show_display_menu() {
+    pop_up(|a| {
+        let menu = NSMenu::new(a.mtm);
+        a.fill_menu_with_displays(&menu);
+        (menu, a.ui.bar.display_button())
+    });
+}
+
+fn on_show_quality_menu() {
+    pop_up(|a| {
+        (
+            ui::quality_menu(a.mtm, &a.ui.controller, a.config.data_saver),
+            a.ui.bar.quality_button(),
+        )
+    });
+}
+
+/// Open a menu under a toolbar button. It runs its own event loop until
+/// closed, so the app state must not be borrowed meanwhile: the stream goes
+/// on behind it.
+fn pop_up(build: impl FnOnce(&mut App) -> (Retained<NSMenu>, Retained<NSButton>)) {
+    let Some((menu, button)) = with_app(|a| {
+        a.release_input();
+        a.menu_open = true;
+        build(a)
+    }) else {
+        return;
+    };
+    // Buttons are flipped: this is just below the bar.
+    let at = NSPoint::new(0.0, button.bounds().size.height + 10.0);
+    menu.popUpMenuPositioningItem_atLocation_inView(None, at, Some(&button));
+    with_app(|a| a.menu_open = false);
+}
+
+fn on_set_data_saver(on: bool) {
+    with_app(|a| a.set_data_saver(on));
+}
+
+fn on_toggle_sound() {
+    with_app(App::toggle_sound);
+}
+
+/// Hide the toolbar when its time is up, else come back when it may be.
+fn bar_tick() {
+    let next = with_app(App::bar_tick).unwrap_or(Some(Duration::from_millis(100)));
+    let Some(wait) = next else {
+        return;
+    };
+    let when = DispatchTime::NOW.time(wait.as_nanos() as i64);
+    if DispatchQueue::main().after(when, bar_tick).is_err() {
+        log::warn!("could not schedule hiding the toolbar");
+    }
 }
 
 fn on_rescan() {
@@ -402,6 +500,7 @@ impl App {
     /// Keys go to the host only while connected and our window has focus.
     fn capturing(&self) -> bool {
         matches!(self.state, State::Streaming(_))
+            && !self.menu_open
             && self.ui.window.isKeyWindow()
             && NSApplication::sharedApplication(self.mtm).isActive()
     }
@@ -488,6 +587,13 @@ impl App {
             .is_some_and(|w| Retained::as_ptr(&w) == Retained::as_ptr(&self.ui.window));
         if !same_window {
             return false;
+        }
+        // The toolbar gets its own clicks; a drag that started on the
+        // picture stays with the host.
+        let over_bar = self.ui.bar.hit(e.locationInWindow());
+        self.ui.bar.hover(over_bar.then(|| e.locationInWindow()));
+        if over_bar && self.stream().is_some_and(|s| s.buttons_down.is_empty()) {
+            return ty == NSEventType::ScrollWheel;
         }
         let view = &self.ui.video_view;
         let p = view.convertPoint_fromView(e.locationInWindow(), None);
@@ -602,8 +708,7 @@ impl App {
             .as_deref()
             .map(|url| (url, self.config.displays.get(url).map(String::as_str)));
         self.picks = hosts::build(&self.hosts, last);
-        let labels: Vec<String> = self.picks.iter().map(|p| p.label.clone()).collect();
-        self.ui.set_hosts(self.mtm, &labels);
+        self.ui.set_hosts(self.mtm, &self.picks);
     }
 
     fn start_scan(&mut self) {
@@ -669,11 +774,15 @@ impl App {
             "Connecting to {}… (this replaces any other viewer on that host)",
             hosts::short_name(&host)
         ));
-        let client_id = self.config.client_id.clone();
-        let audio = self.config.audio;
+        let options = connect::Options {
+            audio: self.config.audio,
+            data_saver: self.config.data_saver,
+            viewer_hz: self.viewer_hz(),
+            client_id: self.config.client_id.clone(),
+        };
         let notify = make_notify(self.wake_pending.clone());
         std::thread::spawn(move || {
-            let result = connect::connect(&host, display.as_deref(), audio, &client_id, notify);
+            let result = connect::connect(&host, display.as_deref(), options, notify);
             DispatchQueue::main().exec_async(move || {
                 // If the app state is gone or busy the session is dropped,
                 // which closes it on the host.
@@ -710,15 +819,7 @@ impl App {
         self.save_config();
         let display_size = (c.display.pixel_width, c.display.pixel_height);
         let hotkey = self.config.hotkey();
-        let screen = if c.status.displays.len() > 1 {
-            format!(" ({})", hosts::display_label(&c.display))
-        } else {
-            String::new()
-        };
-        self.ui.window.setTitle(&NSString::from_str(&format!(
-            "{}{screen}: {} releases the keyboard",
-            c.status.name, hotkey
-        )));
+        let changes = apply_changes(c.session.control(), generation);
         self.video.reset();
         self.ui.show_video(true);
         self.state = State::Streaming(Box::new(Stream {
@@ -739,10 +840,14 @@ impl App {
                 .audio
                 .then(audio::Player::new)
                 .and_then(|r| r.map_err(|e| log::warn!("audio off: {e}")).ok()),
+            has_audio: self.config.audio,
+            changes,
         }));
+        self.show_title();
         self.start_pads();
         self.fit_window(display_size);
         self.fill_display_menu();
+        self.start_bar();
         if self.config.capture_system_keys {
             if tap::trusted() {
                 self.ensure_tap();
@@ -752,6 +857,166 @@ impl App {
             }
         }
         self.drain_session();
+    }
+
+    /// Window title: host, screen if it has several, and the way out.
+    fn show_title(&self) {
+        let State::Streaming(s) = &self.state else {
+            return;
+        };
+        let screen = s
+            .displays
+            .iter()
+            .find(|d| d.id == s.display_id && s.displays.len() > 1)
+            .map(|d| format!(" ({})", hosts::display_label(d)))
+            .unwrap_or_default();
+        self.ui.window.setTitle(&NSString::from_str(&format!(
+            "{}{screen}: {} releases the keyboard",
+            s.name,
+            self.config.hotkey()
+        )));
+    }
+
+    /// Refresh rate of the screen the window is on.
+    fn viewer_hz(&self) -> u32 {
+        self.ui
+            .window
+            .screen()
+            .or_else(|| NSScreen::mainScreen(self.mtm))
+            .and_then(|s| u32::try_from(s.maximumFramesPerSecond()).ok())
+            .unwrap_or(60)
+    }
+
+    fn start_bar(&mut self) {
+        let State::Streaming(s) = &self.state else {
+            return;
+        };
+        let labels: Vec<String> = s.displays.iter().map(hosts::display_label).collect();
+        self.ui
+            .bar
+            .set_displays(self.mtm, &self.ui.controller, &labels);
+        self.reveal = Reveal::new(self.config.toolbar_pinned, Instant::now());
+        self.update_bar();
+        // After this borrow ends.
+        DispatchQueue::main().exec_async(bar_tick);
+    }
+
+    /// Make the toolbar match the state.
+    fn update_bar(&self) {
+        let State::Streaming(s) = &self.state else {
+            return;
+        };
+        self.ui.bar.update(&bar::Model {
+            pinned: self.reveal.pinned(),
+            display: s.displays.iter().position(|d| d.id == s.display_id),
+            data_saver: self.config.data_saver,
+            sound: s.audio.is_some(),
+        });
+        self.ui.bar.show(self.reveal.visible());
+    }
+
+    fn bar_tick(&mut self) -> Option<Duration> {
+        self.stream()?;
+        let over = self
+            .ui
+            .bar
+            .hit(self.ui.window.mouseLocationOutsideOfEventStream());
+        let next = self.reveal.tick(Instant::now(), over || self.menu_open);
+        if !over {
+            self.ui.bar.hover(None);
+        }
+        if !self.reveal.visible() {
+            self.ui.bar.show(false);
+        }
+        next
+    }
+
+    fn set_data_saver(&mut self, on: bool) {
+        if self.config.data_saver == on {
+            return;
+        }
+        self.config.data_saver = on;
+        self.save_config();
+        if let Some(mode) = self.mode() {
+            self.change(Change::Mode(mode));
+        }
+        self.update_bar();
+    }
+
+    /// The stream mode for the current settings and display.
+    fn mode(&self) -> Option<StreamMode> {
+        let State::Streaming(s) = &self.state else {
+            return None;
+        };
+        let d = s.displays.iter().find(|d| d.id == s.display_id)?;
+        Some(StreamMode::choose(
+            self.config.data_saver,
+            d,
+            self.viewer_hz(),
+        ))
+    }
+
+    fn change(&mut self, c: Change) {
+        if let Some(s) = self.stream()
+            && s.changes.send(c).is_err()
+        {
+            log::warn!("the session's worker is gone");
+        }
+    }
+
+    fn on_changed(&mut self, generation: u64, what: &str, result: Result<(), String>) {
+        // A leftover from a session that already ended.
+        if generation != self.generation {
+            return;
+        }
+        let Some(s) = self.stream() else {
+            return;
+        };
+        match result {
+            Ok(()) => {
+                log::info!("{what} changed on the running session");
+                s.session.request_keyframe();
+            }
+            Err(e) => {
+                log::warn!("could not change the {what}: {e}; reconnecting");
+                self.reconnect();
+            }
+        }
+    }
+
+    /// Mute stops playing here; the host keeps sending, so unmuting is
+    /// immediate.
+    fn toggle_sound(&mut self) {
+        let Some(s) = self.stream() else {
+            return;
+        };
+        let on = s.audio.is_none();
+        let has_audio = s.has_audio;
+        if !on {
+            s.audio = None;
+        } else if has_audio {
+            s.audio = audio::Player::new()
+                .map_err(|e| log::warn!("audio off: {e}"))
+                .ok();
+        }
+        self.config.audio = on;
+        self.save_config();
+        if on && !has_audio {
+            // Connected muted, so the session has no audio track.
+            self.reconnect();
+            return;
+        }
+        self.update_bar();
+    }
+
+    /// Start over on the same host and display with the current settings.
+    fn reconnect(&mut self) {
+        let Some(s) = self.stream() else {
+            return;
+        };
+        let (url, id) = (s.url.clone(), s.display_id.clone());
+        self.end_stream(None);
+        self.connect_to(url, Some(id));
     }
 
     fn pad_link(&self, host_ip: Option<IpAddr>) -> Option<PadLink> {
@@ -833,6 +1098,14 @@ impl App {
 
     /// Size the window to the video's aspect, as large as fits on screen.
     fn fit_window(&mut self, dims: (u32, u32)) {
+        let full = self
+            .ui
+            .window
+            .styleMask()
+            .contains(NSWindowStyleMask::FullScreen);
+        if full {
+            return;
+        }
         let Some(screen) = self
             .ui
             .window
@@ -894,7 +1167,11 @@ impl App {
 
     /// The Display menu lists the host's displays while streaming, with the
     /// current one checked; it is empty otherwise.
-    fn fill_display_menu(&mut self) {
+    fn fill_display_menu(&self) {
+        self.fill_menu_with_displays(&self.display_menu);
+    }
+
+    fn fill_menu_with_displays(&self, menu: &NSMenu) {
         let (labels, current) = match &self.state {
             State::Streaming(s) => (
                 s.displays.iter().map(hosts::display_label).collect(),
@@ -902,16 +1179,11 @@ impl App {
             ),
             _ => (Vec::new(), None),
         };
-        ui::fill_display_menu(
-            self.mtm,
-            &self.display_menu,
-            &self.ui.controller,
-            &labels,
-            current,
-        );
+        ui::fill_display_menu(self.mtm, menu, &self.ui.controller, &labels, current);
     }
 
-    /// Reconnect to the same host showing another display.
+    /// Show another display of the same host, on the same session. The
+    /// window follows once the first picture in the new shape arrives.
     fn switch_display(&mut self, index: isize) {
         let Some(s) = self.stream() else {
             return;
@@ -922,9 +1194,19 @@ impl App {
         if d.id == s.display_id {
             return;
         }
-        let (url, id, label) = (s.url.clone(), d.id.clone(), hosts::display_label(d));
-        self.end_stream(Some(&format!("Switching to {label}…")));
-        self.connect_to(url, Some(id));
+        let id = d.id.clone();
+        s.display_size = (d.pixel_width, d.pixel_height);
+        s.display_id = id.clone();
+        let url = s.url.clone();
+        self.release_input();
+        self.config.displays.insert(url, id.clone());
+        self.save_config();
+        if let Some(mode) = self.mode() {
+            self.change(Change::Display(id, mode));
+        }
+        self.show_title();
+        self.fill_display_menu();
+        self.update_bar();
     }
 
     fn drain_session(&mut self) {
@@ -941,7 +1223,7 @@ impl App {
                 SessionEvent::Connected => log::info!("media connected"),
                 SessionEvent::InputReady => s.input_ready = true,
                 SessionEvent::Video(f) => {
-                    let first_dims = self.video.dims().is_none();
+                    let before = self.video.dims();
                     let r = self.video.push(&f);
                     let Some(s) = self.stream() else { return };
                     if r == Push::NeedKeyframe
@@ -952,9 +1234,13 @@ impl App {
                         s.session.request_keyframe();
                         s.last_keyframe_request = Some(Instant::now());
                     }
-                    if first_dims
-                        && let Some(d) = self.video.dims()
-                        && self.stream().is_some_and(|s| s.display_size != d)
+                    // The window was sized from the display's size; follow
+                    // the picture if it differs, and later on when another
+                    // display has another shape.
+                    let sized_for = before.unwrap_or(s.display_size);
+                    if let Some(d) = self.video.dims()
+                        && d != sized_for
+                        && (before.is_none() || !geometry::same_shape(sized_for, d))
                     {
                         self.fit_window(d);
                     }
@@ -973,6 +1259,25 @@ impl App {
             }
         }
     }
+}
+
+/// Worker that applies changes to a running session one at a time, so quick
+/// clicks reach the host in order. Ends when the stream drops the sender.
+fn apply_changes(control: SessionControl, generation: u64) -> Sender<Change> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        for change in rx {
+            let (what, result) = match change {
+                Change::Mode(mode) => ("stream mode", control.set_mode(mode)),
+                Change::Display(id, mode) => ("display", control.switch_display(&id, mode)),
+            };
+            let result = result.map_err(|e| e.to_string());
+            DispatchQueue::main().exec_async(move || {
+                with_app(|a| a.on_changed(generation, what, result));
+            });
+        }
+    });
+    tx
 }
 
 /// Wake the main thread when the session has events, coalescing bursts into

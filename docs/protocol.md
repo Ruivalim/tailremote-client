@@ -10,6 +10,8 @@ Base URL: `https://<magicdns-name>:7443` (served by `tailscale serve`). Requests
 | --- | --- | --- |
 | GET | `/api/status` | `name`, `platform`, `codecs` (`["H265","H264"]`), `displays[]` (`id`, `pixelWidth`, `pixelHeight`, `primary`...), `sameDevice`, `sessions[]` |
 | POST | `/api/offer` | Body below. Answer: `{"sessionID", "sdp"}` |
+| POST | `/api/sessions/<id>/stream` | Changes a running session: `fps` (30, 60, 90 or 120), and with `updateBitrate: true` also `maxBitrateMbps` (1 to 50, `null` for no cap) |
+| POST | `/api/sessions/<id>/display` | Shows another display (`displayId`, optional `fps`) on the same session; a keyframe in the new size follows |
 | DELETE | `/api/sessions/<id>` | Ends the session right away |
 
 Offer body: `sdp`, `displayID` (required), `fps` (default 60), `audio`, `showCursor`, `clientId`, `codec` or `preferredCodec` (`H264`/`H265`), optional `maxWidth`/`maxHeight`, `maxBitrateMbps`.

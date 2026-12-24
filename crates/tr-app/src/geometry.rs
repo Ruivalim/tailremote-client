@@ -27,6 +27,14 @@ pub fn fit(view_w: f64, view_h: f64, video_w: f64, video_h: f64) -> Option<Rect>
     })
 }
 
+/// Whether two sizes have (nearly) the same aspect ratio, so one can replace
+/// the other without reshaping the window.
+pub fn same_shape(a: (u32, u32), b: (u32, u32)) -> bool {
+    let cross = |x: u32, y: u32| f64::from(x) * f64::from(y);
+    let (p, q) = (cross(a.0, b.1), cross(b.0, a.1));
+    (p - q).abs() <= 0.01 * p.max(q)
+}
+
 /// Map a point in view coordinates (origin top left, y down) to 0..=1 on
 /// each axis of the video rect. Points in the letterbox bars clamp to the
 /// nearest edge, so dragging off the picture keeps the remote pointer at the
@@ -61,6 +69,15 @@ mod tests {
     fn tall_video_in_wide_view_gets_side_bars() {
         let r = fit(1000.0, 500.0, 1000.0, 1000.0).unwrap();
         assert_eq!((r.x, r.y, r.w, r.h), (250.0, 0.0, 500.0, 500.0));
+    }
+
+    #[test]
+    fn shape_ignores_scale_and_rounding_but_not_another_monitor() {
+        assert!(same_shape((1920, 1080), (1280, 720)));
+        assert!(same_shape((1920, 1080), (1366, 768)));
+        assert!(!same_shape((1920, 1080), (2560, 1080)));
+        assert!(!same_shape((1920, 1080), (1080, 1920)));
+        assert!(!same_shape((1920, 1080), (0, 1080)));
     }
 
     #[test]

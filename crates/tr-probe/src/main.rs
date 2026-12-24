@@ -16,6 +16,7 @@ use std::io::Write;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
+use tr_core::api::StreamMode;
 use tr_core::discovery::{self, DEFAULT_PORT};
 use tr_core::input::InputEvent;
 use tr_core::{Codec, HostClient, Session, SessionConfig, SessionEvent};
@@ -194,7 +195,10 @@ fn connect(host: &str, rest: &[String]) -> Res {
         client,
         SessionConfig {
             display_id,
-            fps: 60,
+            mode: StreamMode {
+                fps: 60,
+                max_bitrate_mbps: None,
+            },
             codec,
             client_id: "tr-probe".into(),
             local_ip,

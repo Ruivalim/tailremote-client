@@ -19,7 +19,7 @@ use str0m::media::{Direction, MediaKind};
 use str0m::net::{Protocol, Receive};
 use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc, RtcConfig};
 
-use crate::api::{ApiError, Codec, HostClient, OfferRequest};
+use crate::api::{ApiError, Codec, HostClient, OfferRequest, StreamMode};
 use crate::input::{Encoder, InputEvent, Lane, REQUEST_KEYFRAME};
 
 /// H.264 profile-level-ids we offer, best first. The host sizes its capture
@@ -43,7 +43,7 @@ pub enum SessionError {
 #[derive(Debug, Clone)]
 pub struct SessionConfig {
     pub display_id: String,
-    pub fps: u32,
+    pub mode: StreamMode,
     pub codec: Codec,
     pub client_id: String,
     /// Our tailnet address. The host only accepts ICE candidates on the
@@ -100,6 +100,24 @@ enum Command {
 
 /// Callback run on the network thread after an event is queued.
 pub type Notify = Box<dyn Fn() + Send>;
+
+/// Changes a running session over HTTP. Blocking, and independent of the
+/// [`Session`] it came from, so a worker thread can own it.
+#[derive(Clone)]
+pub struct SessionControl {
+    host: HostClient,
+    session_id: String,
+}
+
+impl SessionControl {
+    pub fn set_mode(&self, mode: StreamMode) -> Result<(), ApiError> {
+        self.host.set_stream_mode(&self.session_id, mode)
+    }
+
+    pub fn switch_display(&self, display_id: &str, mode: StreamMode) -> Result<(), ApiError> {
+        self.host.switch_display(&self.session_id, display_id, mode)
+    }
+}
 
 pub struct Session {
     pub session_id: String,
@@ -176,13 +194,14 @@ impl Session {
         let req = OfferRequest {
             sdp: offer.to_sdp_string(),
             display_id: cfg.display_id.clone(),
-            fps: cfg.fps,
+            fps: cfg.mode.fps,
             audio: cfg.audio,
             show_cursor: false,
             client_id: cfg.client_id.clone(),
             preferred_codec: cfg.codec,
             max_width: cfg.max_size.map(|s| s.0),
             max_height: cfg.max_size.map(|s| s.1),
+            max_bitrate_mbps: cfg.mode.max_bitrate_mbps,
         };
         log::debug!("offer:\n{}", req.sdp);
         let answer = host.offer(&req)?;
@@ -226,6 +245,13 @@ impl Session {
 
     pub fn events(&self) -> &Receiver<SessionEvent> {
         &self.events
+    }
+
+    pub fn control(&self) -> SessionControl {
+        SessionControl {
+            host: self.host.clone(),
+            session_id: self.session_id.clone(),
+        }
     }
 
     fn command(&self, c: Command) {

@@ -4,7 +4,7 @@
 use std::net::IpAddr;
 use std::time::Duration;
 
-use tr_core::api::{ApiError, Display};
+use tr_core::api::{ApiError, Display, StreamMode};
 use tr_core::discovery::{self, DEFAULT_PORT, Tailnet};
 use tr_core::session::{Notify, SessionError};
 use tr_core::{Codec, HostClient, HostStatus, Session, SessionConfig};
@@ -82,12 +82,20 @@ pub fn describe(e: &SessionError) -> String {
     }
 }
 
+/// What the user's settings and this Mac say about the stream.
+pub struct Options {
+    pub audio: bool,
+    pub data_saver: bool,
+    /// Refresh rate of the screen the window is on.
+    pub viewer_hz: u32,
+    pub client_id: String,
+}
+
 /// Resolve, check the host, and start the session.
 pub fn connect(
     host: &str,
     display: Option<&str>,
-    audio: bool,
-    client_id: &str,
+    options: Options,
     notify: Notify,
 ) -> Result<Connected, String> {
     let tailnet = discovery::read_tailnet().map_err(|e| e.to_string())?;
@@ -110,12 +118,12 @@ pub fn connect(
         client,
         SessionConfig {
             display_id: display.id.clone(),
-            fps: 60,
+            mode: StreamMode::choose(options.data_saver, &display, options.viewer_hz),
             codec: Codec::H264,
-            client_id: client_id.to_string(),
+            client_id: options.client_id,
             local_ip,
             max_size: None,
-            audio,
+            audio: options.audio,
         },
         Some(notify),
     )

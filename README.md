@@ -26,6 +26,7 @@ This is an independent project, not affiliated with TailRemote.
 - Mouse and keyboard as the host expects them: pointer mapped to the picture (letterboxed), keys as DOM codes, Cmd arriving as Super/Meta.
 - Full keyboard capture while the window is focused: Cmd+Tab, Cmd+Space, Mission Control, Ctrl+Arrow go to the host.
 - Gamepads: controllers paired with the Mac show up on a Linux host as Xbox 360 pads, through a small companion daemon (TailRemote itself has no gamepad support). See [Gamepads](#gamepads).
+- A toolbar over the picture, like the web viewer's: pin, switch the host's display without reconnecting, Maxxing or Data Saver, and sound. It hides after a moment; click the small handle at the top to bring it back.
 - An escape hatch, Ctrl+Option+Shift+Q by default: releases every held key on the host, gives the keyboard back and returns to the connection screen.
 - Small: plain Rust plus Apple's frameworks through [objc2](https://github.com/madsmtm/objc2), WebRTC through [str0m](https://github.com/algesten/str0m). No Electron, no GUI toolkit.
 
@@ -83,7 +84,9 @@ The controller goes to the host only while the TailRemote window is focused and 
 | `capture_system_keys` | `true` | Send system shortcuts to the host (also a checkbox on the connection screen) |
 | `client_id` | random | Identifies this client to the host |
 | `displays` | | Display last used on each host |
-| `audio` | `true` | Play the host's audio |
+| `audio` | `true` | Play the host's audio (the toolbar's Sound button) |
+| `data_saver` | `false` | Limit the stream to 30 fps and 3 Mbps. Off ("Maxxing"), it runs at the highest rate that the host's display, this screen and the codec manage, up to 120 fps |
+| `toolbar_pinned` | `false` | Keep the toolbar on screen |
 | `gamepad` | `true` | Send controllers to `tr-pad` on the host |
 | `gamepad_port` | `7444` | UDP port `tr-pad` listens on |
 

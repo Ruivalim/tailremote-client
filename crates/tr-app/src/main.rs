@@ -16,6 +16,7 @@ mod jitter;
 mod keys;
 mod pads;
 mod platform;
+mod reveal;
 
 fn main() -> std::process::ExitCode {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
