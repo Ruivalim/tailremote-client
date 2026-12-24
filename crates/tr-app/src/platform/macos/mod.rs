@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 use block2::RcBlock;
 use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
+use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{AnyThread, MainThreadMarker};
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy, NSButton,
@@ -42,6 +42,7 @@ use tr_core::input::{Button, InputEvent};
 use tr_core::session::{Notify, SessionControl};
 use tr_core::{Session, SessionEvent};
 
+use crate::closing::Closing;
 use crate::config::{self, Config};
 use crate::connect::{self, Connected};
 use crate::geometry;
@@ -160,6 +161,8 @@ struct App {
     /// Menu bar "Display" menu, filled while streaming.
     display_menu: Retained<NSMenu>,
     wake_pending: Arc<AtomicBool>,
+    /// Sessions being closed on the host.
+    closing: Closing,
     /// Keeps the local event monitor alive.
     _monitor: Option<Retained<AnyObject>>,
 }
@@ -184,6 +187,7 @@ pub fn run(host: Option<String>) -> ExitCode {
 
     let ui = Ui::build(mtm);
     let display_menu = ui::install_menu(mtm, &app, &ui.controller);
+    app.setDelegate(Some(ProtocolObject::from_ref(&*ui.controller)));
     let video = Video::new();
     ui.video_view.setLayer(Some(video.layer()));
     ui.video_view.setWantsLayer(true);
@@ -215,6 +219,7 @@ pub fn run(host: Option<String>) -> ExitCode {
         menu_open: false,
         display_menu,
         wake_pending: Arc::new(AtomicBool::new(false)),
+        closing: Closing::default(),
         _monitor: monitor,
     };
     state.refresh_host_list();
@@ -367,8 +372,26 @@ fn on_toggle_capture(on: bool) {
     }
 }
 
+/// How long quitting may wait for the host to hear that we left.
+const QUIT_WAIT: Duration = Duration::from_secs(3);
+
+/// The app is about to exit, whichever way it was asked to (window closed,
+/// Cmd+Q, the Dock, logging out): end the session on the host too, or it
+/// stays there taking the only viewer slot.
+fn on_will_terminate() {
+    with_app(|a| {
+        if matches!(a.state, State::Streaming(_)) {
+            // Gone from the screen at once, even if the host is slow.
+            a.ui.window.orderOut(None);
+            a.end_stream(None);
+        }
+        if !a.closing.wait(QUIT_WAIT) {
+            log::warn!("quitting before the host confirmed the end of the session");
+        }
+    });
+}
+
 fn on_quit() {
-    with_app(|a| a.end_stream(None));
     if let Some(mtm) = MainThreadMarker::new() {
         NSApplication::sharedApplication(mtm).terminate(None);
     }
@@ -794,7 +817,7 @@ impl App {
     fn on_connected(&mut self, generation: u64, result: Result<Connected, String>) {
         if !matches!(self.state, State::Connecting { generation: g } if g == generation) {
             if let Ok(c) = result {
-                close_in_background(c.session, false);
+                self.close_session(c.session, false);
             }
             return;
         }
@@ -1133,6 +1156,18 @@ impl App {
         }
     }
 
+    /// Closing joins the network thread and DELETEs the session on the host,
+    /// which can take seconds if the host is gone: keep it off the main
+    /// thread. `linger` gives queued key-ups a moment to leave first.
+    fn close_session(&self, session: Session, linger: bool) {
+        self.closing.run(move || {
+            if linger {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            session.close();
+        });
+    }
+
     /// Back to the connection screen. `message` goes in the status line.
     fn end_stream(&mut self, message: Option<&str>) {
         self.generation += 1;
@@ -1152,7 +1187,7 @@ impl App {
                 link.send(packets);
             }
             log::info!("leaving {} ({})", s.name, s.url);
-            close_in_background(s.session, true);
+            self.close_session(s.session, true);
         }
         self.video.reset();
         self.ui.show_video(false);
@@ -1294,16 +1329,4 @@ fn make_notify(pending: Arc<AtomicBool>) -> Notify {
             });
         }
     })
-}
-
-/// Closing joins the network thread and DELETEs the session on the host,
-/// which can take seconds if the host is gone: keep it off the main thread.
-/// `linger` gives queued key-ups a moment to leave first.
-fn close_in_background(session: Session, linger: bool) {
-    std::thread::spawn(move || {
-        if linger {
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        session.close();
-    });
 }

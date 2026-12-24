@@ -8,6 +8,7 @@
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 mod annexb;
+mod closing;
 mod config;
 mod connect;
 mod geometry;

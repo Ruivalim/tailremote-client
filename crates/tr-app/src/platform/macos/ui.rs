@@ -7,11 +7,12 @@ use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility, NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua,
-    NSApplication, NSAutoresizingMaskOptions, NSBackingStoreType, NSButton, NSCellImagePosition,
-    NSColor, NSControlStateValueOff, NSControlStateValueOn, NSFont, NSFontWeightSemibold,
-    NSImageView, NSLayoutAttribute, NSLayoutConstraintOrientation, NSLayoutPriorityRequired,
-    NSLineBreakMode, NSMenu, NSMenuItem, NSStackView, NSStackViewGravity, NSTextField,
-    NSUserInterfaceLayoutOrientation, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
+    NSApplication, NSApplicationDelegate, NSAutoresizingMaskOptions, NSBackingStoreType, NSButton,
+    NSCellImagePosition, NSColor, NSControlStateValueOff, NSControlStateValueOn, NSFont,
+    NSFontWeightSemibold, NSImageView, NSLayoutAttribute, NSLayoutConstraintOrientation,
+    NSLayoutPriorityRequired, NSLineBreakMode, NSMenu, NSMenuItem, NSStackView, NSStackViewGravity,
+    NSTextField, NSUserInterfaceLayoutOrientation, NSView, NSWindow, NSWindowDelegate,
+    NSWindowStyleMask,
 };
 use objc2_foundation::{
     NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
@@ -90,6 +91,13 @@ define_class!(
     }
 
     unsafe impl NSObjectProtocol for Controller {}
+
+    unsafe impl NSApplicationDelegate for Controller {
+        #[unsafe(method(applicationWillTerminate:))]
+        fn application_will_terminate(&self, _n: &NSNotification) {
+            super::on_will_terminate();
+        }
+    }
 
     unsafe impl NSWindowDelegate for Controller {
         #[unsafe(method(windowWillClose:))]
