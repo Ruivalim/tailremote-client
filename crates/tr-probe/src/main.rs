@@ -2,7 +2,7 @@
 //!
 //!   tr-probe scan
 //!   tr-probe connect <host-url-or-name> [--seconds N] [--dump out.h264]
-//!                    [--display ID] [--h265] [--wiggle]
+//!                    [--display ID] [--h265] [--wiggle] [--audio]
 //!   tr-probe pad <host-name-or-ip> [--port N]
 //!
 //! `connect` streams for N seconds, reports frame counts and can dump the raw
@@ -23,7 +23,7 @@ use tr_core::{Codec, HostClient, Session, SessionConfig, SessionEvent};
 fn usage() -> ExitCode {
     eprintln!(
         "usage:\n  tr-probe scan\n  tr-probe connect <host> [--seconds N] [--dump FILE] \
-         [--display ID] [--h265] [--wiggle]\n  tr-probe pad <host> [--port N]"
+         [--display ID] [--h265] [--wiggle] [--audio]\n  tr-probe pad <host> [--port N]"
     );
     ExitCode::from(2)
 }
@@ -152,6 +152,7 @@ fn connect(host: &str, rest: &[String]) -> Res {
     let mut display: Option<String> = None;
     let mut codec = Codec::H264;
     let mut wiggle = false;
+    let mut audio = false;
     let mut it = rest.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -160,6 +161,7 @@ fn connect(host: &str, rest: &[String]) -> Res {
             "--display" => display = Some(it.next().ok_or("--display needs an id")?.clone()),
             "--h265" => codec = Codec::H265,
             "--wiggle" => wiggle = true,
+            "--audio" => audio = true,
             other => return Err(format!("unknown flag {other}").into()),
         }
     }
@@ -197,6 +199,7 @@ fn connect(host: &str, rest: &[String]) -> Res {
             client_id: "tr-probe".into(),
             local_ip,
             max_size: None,
+            audio,
         },
     )?;
     eprintln!(
@@ -216,6 +219,8 @@ fn connect(host: &str, rest: &[String]) -> Res {
     let mut next_wiggle = Instant::now();
     let mut angle = 0f64;
     let mut closed: Option<String> = None;
+    let (mut apackets, mut abytes, mut agaps) = (0u64, 0u64, 0u64);
+    let mut asizes = std::collections::BTreeMap::<usize, u64>::new();
 
     while Instant::now() < end {
         match session.events().recv_timeout(Duration::from_millis(10)) {
@@ -241,6 +246,15 @@ fn connect(host: &str, rest: &[String]) -> Res {
                 if let Some(o) = out.as_mut() {
                     o.write_all(&f.data)?;
                 }
+            }
+            Ok(SessionEvent::Audio(a)) => {
+                if apackets == 0 {
+                    eprintln!("first audio packet after {:?}", t0.elapsed());
+                }
+                apackets += 1;
+                abytes += a.data.len() as u64;
+                agaps += u64::from(!a.contiguous);
+                *asizes.entry(a.data.len() / 100 * 100).or_default() += 1;
             }
             Ok(SessionEvent::HostText(t)) => eprintln!("host says: {t}"),
             Ok(SessionEvent::HostBinary(b)) => {
@@ -279,6 +293,12 @@ fn connect(host: &str, rest: &[String]) -> Res {
         "frames={frames} keyframes={keyframes} gaps={gaps} bytes={bytes} fps={fps:.1} mbps={:.2}",
         bytes as f64 * 8.0 / 1e6 / elapsed.as_secs_f64().max(0.001)
     );
+    if audio {
+        println!(
+            "audio packets={apackets} gaps={agaps} kbps={:.0} sizes(by 100 B)={asizes:?}",
+            abytes as f64 * 8.0 / 1e3 / elapsed.as_secs_f64().max(0.001)
+        );
+    }
     session.close();
     if let Some(r) = closed {
         return Err(format!("session closed early: {r}").into());

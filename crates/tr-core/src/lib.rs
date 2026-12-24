@@ -9,4 +9,4 @@ pub mod pad;
 pub mod session;
 
 pub use api::{Codec, HostClient, HostStatus};
-pub use session::{Session, SessionConfig, SessionEvent, VideoFrame};
+pub use session::{AudioFrame, Session, SessionConfig, SessionEvent, VideoFrame};

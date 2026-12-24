@@ -50,6 +50,8 @@ pub struct SessionConfig {
     /// tailnet, so the socket binds here.
     pub local_ip: IpAddr,
     pub max_size: Option<(u32, u32)>,
+    /// Ask for the host's audio (Opus, 48 kHz stereo).
+    pub audio: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -66,12 +68,23 @@ pub struct VideoFrame {
 }
 
 #[derive(Debug, Clone)]
+pub struct AudioFrame {
+    /// One Opus packet (the host sends 20 ms, 48 kHz stereo).
+    pub data: Arc<[u8]>,
+    /// False when packets were lost since the previous one.
+    pub contiguous: bool,
+    /// RTP time in 48 kHz units.
+    pub rtp_time: u64,
+}
+
+#[derive(Debug, Clone)]
 pub enum SessionEvent {
     /// ICE and DTLS are up.
     Connected,
     /// The reliable input channel is open; input sent before this is dropped.
     InputReady,
     Video(VideoFrame),
+    Audio(AudioFrame),
     /// Binary message from the host (cursor state, clipboard, ...).
     HostBinary(Vec<u8>),
     /// Text control message from the host, e.g. `session-replaced`.
@@ -97,7 +110,7 @@ pub struct Session {
     thread: Option<JoinHandle<()>>,
 }
 
-fn build_rtc(codec: Codec) -> Rtc {
+fn build_rtc(codec: Codec, audio: bool) -> Rtc {
     let mut cfg = RtcConfig::new().clear_codecs();
     let cc = cfg.codec_config();
     let mut pt = 96u8;
@@ -108,6 +121,9 @@ fn build_rtc(codec: Codec) -> Rtc {
     if codec == Codec::H265 {
         // Main profile, main tier, level 5.1.
         cc.add_h265(pt.into(), Some((pt + 1).into()), 1, 0, 153);
+    }
+    if audio {
+        cc.enable_opus(true, false);
     }
     cfg.build(Instant::now())
 }
@@ -133,7 +149,7 @@ impl Session {
         let waker = UdpSocket::bind(SocketAddr::new(cfg.local_ip, 0))?;
         waker.connect(local)?;
 
-        let mut rtc = build_rtc(cfg.codec);
+        let mut rtc = build_rtc(cfg.codec, cfg.audio);
         let cand = Candidate::host(local, "udp").map_err(|e| SessionError::Rtc(e.to_string()))?;
         rtc.add_local_candidate(cand);
 
@@ -150,6 +166,9 @@ impl Session {
             ..Default::default()
         });
         change.add_media(MediaKind::Video, Direction::RecvOnly, None, None, None);
+        if cfg.audio {
+            change.add_media(MediaKind::Audio, Direction::RecvOnly, None, None, None);
+        }
         let (offer, pending) = change
             .apply()
             .ok_or_else(|| SessionError::Rtc("empty offer".into()))?;
@@ -158,7 +177,7 @@ impl Session {
             sdp: offer.to_sdp_string(),
             display_id: cfg.display_id.clone(),
             fps: cfg.fps,
-            audio: false,
+            audio: cfg.audio,
             show_cursor: false,
             client_id: cfg.client_id.clone(),
             preferred_codec: cfg.codec,
@@ -327,6 +346,13 @@ impl Worker {
                     }
                     self.emit(SessionEvent::HostText(text))
                 }
+            }
+            Event::MediaData(m) if m.params.spec().codec == RtcCodec::Opus => {
+                self.emit(SessionEvent::Audio(AudioFrame {
+                    data: m.data,
+                    contiguous: m.contiguous,
+                    rtp_time: m.time.numer(),
+                }))
             }
             Event::MediaData(m) => {
                 let codec = match m.params.spec().codec {

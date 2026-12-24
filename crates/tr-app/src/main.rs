@@ -12,6 +12,7 @@ mod config;
 mod connect;
 mod geometry;
 mod hosts;
+mod jitter;
 mod keys;
 mod pads;
 mod platform;

@@ -22,6 +22,7 @@ This is an independent project, not affiliated with TailRemote.
 
 - Finds TailRemote hosts on your tailnet by itself, remembers the last one.
 - Hardware decode: the H.264 stream goes straight from the network into `AVSampleBufferDisplayLayer`, which decodes with VideoToolbox. No pixel copies in the app.
+- The host's audio: Opus decoded with AudioToolbox and played on the Mac's default output, with a small jitter buffer (60 ms to start, never more than 200 ms behind).
 - Mouse and keyboard as the host expects them: pointer mapped to the picture (letterboxed), keys as DOM codes, Cmd arriving as Super/Meta.
 - Full keyboard capture while the window is focused: Cmd+Tab, Cmd+Space, Mission Control, Ctrl+Arrow go to the host.
 - Gamepads: controllers paired with the Mac show up on a Linux host as Xbox 360 pads, through a small companion daemon (TailRemote itself has no gamepad support). See [Gamepads](#gamepads).
@@ -82,6 +83,7 @@ The controller goes to the host only while the TailRemote window is focused and 
 | `capture_system_keys` | `true` | Send system shortcuts to the host (also a checkbox on the connection screen) |
 | `client_id` | random | Identifies this client to the host |
 | `displays` | | Display last used on each host |
+| `audio` | `true` | Play the host's audio |
 | `gamepad` | `true` | Send controllers to `tr-pad` on the host |
 | `gamepad_port` | `7444` | UDP port `tr-pad` listens on |
 
@@ -99,14 +101,14 @@ The host serves an HTTPS API on the tailnet (via `tailscale serve`, port 7443 by
 ## Layout
 
 - `crates/tr-core`: platform independent library. Host API, discovery, input wire format, WebRTC session.
-- `crates/tr-app`: the app (binary `tailremote`). Portable parts at the top (Annex B to AVCC, letterbox mapping, keyboard state and escape shortcut, config, connecting); macOS code in `src/platform/macos` (AppKit window, video layer, `NSEvent` monitor for mouse and keys, `CGEventTap` for system shortcuts).
+- `crates/tr-app`: the app (binary `tailremote`). Portable parts at the top (Annex B to AVCC, letterbox mapping, keyboard state and escape shortcut, config, connecting); macOS code in `src/platform/macos` (AppKit window, video layer, audio output, `NSEvent` monitor for mouse and keys, `CGEventTap` for system shortcuts).
 - `crates/tr-pad`: the host's gamepad daemon (Linux, uinput).
 - `crates/tr-probe`: headless CLI to test the core: `make scan` lists hosts, `make probe HOST=main DURATION=5` streams and prints stats, `--dump out.h264` saves the raw stream (`ffplay out.h264` plays it), `--wiggle` moves the remote pointer in a small circle.
 - `assets/icon.svg`: the icon source; `make icon` regenerates the `.icns` and PNG from it.
 
 ## Roadmap
 
-Not done yet: audio, clipboard, gamepad rumble, the host's cursor shape (the local arrow is used), H.265, Direct Network (token auth), a configurable Cmd mapping, Windows and Linux front ends, a signed and notarized build.
+[`docs/roadmap.md`](docs/roadmap.md) lists what is still open.
 
 ## Contributing
 

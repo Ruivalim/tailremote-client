@@ -86,6 +86,7 @@ pub fn describe(e: &SessionError) -> String {
 pub fn connect(
     host: &str,
     display: Option<&str>,
+    audio: bool,
     client_id: &str,
     notify: Notify,
 ) -> Result<Connected, String> {
@@ -114,6 +115,7 @@ pub fn connect(
             client_id: client_id.to_string(),
             local_ip,
             max_size: None,
+            audio,
         },
         Some(notify),
     )

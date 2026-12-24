@@ -23,6 +23,7 @@ The host keeps one viewer at a time: an offer with a different `clientId` replac
 - No ICE servers. The host only uses candidates on Tailscale addresses, so the client binds its UDP socket to its own tailnet IP.
 - The host sizes the capture from the negotiated H.264 level (`profile-level-id`). Level 3.1 caps it at 1280x720; this client offers High 5.2 (`640034`).
 - Video is sent on damage: a still screen produces few frames.
+- Audio, when the offer has `audio: true` and a recvonly audio m-line: Opus, 48 kHz stereo, 20 ms packets, about 128 kbps while something plays and a few bytes per packet in silence. The host captures the default PipeWire output (Linux).
 
 ## Data channels
 

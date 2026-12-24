@@ -21,6 +21,8 @@ pub struct Config {
     pub capture_system_keys: bool,
     /// Stable id sent with offers; the host uses it to tell viewers apart.
     pub client_id: String,
+    /// Play the host's audio.
+    pub audio: bool,
     /// Send controllers to `tr-pad` on the host.
     pub gamepad: bool,
     /// UDP port `tr-pad` listens on.
@@ -35,6 +37,7 @@ impl Default for Config {
             release_shortcut: Hotkey::default().to_string(),
             capture_system_keys: true,
             client_id: String::new(),
+            audio: true,
             gamepad: true,
             gamepad_port: tr_core::pad::DEFAULT_PORT,
         }

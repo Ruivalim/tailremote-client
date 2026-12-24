@@ -6,6 +6,7 @@
 //! AppKit callbacks, the event tap, and blocks dispatched from worker
 //! threads reach it through [`with_app`].
 
+mod audio;
 mod gamepad;
 pub mod keymap;
 mod tap;
@@ -93,6 +94,8 @@ struct Stream {
     /// Controllers to `tr-pad` on the host, when enabled and the host's IP
     /// is known.
     pad: Option<PadLink>,
+    /// The host's audio, when enabled and an output device opened.
+    audio: Option<audio::Player>,
 }
 
 struct PadLink {
@@ -667,9 +670,10 @@ impl App {
             hosts::short_name(&host)
         ));
         let client_id = self.config.client_id.clone();
+        let audio = self.config.audio;
         let notify = make_notify(self.wake_pending.clone());
         std::thread::spawn(move || {
-            let result = connect::connect(&host, display.as_deref(), &client_id, notify);
+            let result = connect::connect(&host, display.as_deref(), audio, &client_id, notify);
             DispatchQueue::main().exec_async(move || {
                 // If the app state is gone or busy the session is dropped,
                 // which closes it on the host.
@@ -730,6 +734,11 @@ impl App {
             window_sized: false,
             buttons_down: Vec::new(),
             pad: self.pad_link(c.host_ip),
+            audio: self
+                .config
+                .audio
+                .then(audio::Player::new)
+                .and_then(|r| r.map_err(|e| log::warn!("audio off: {e}")).ok()),
         }));
         self.start_pads();
         self.fit_window(display_size);
@@ -861,6 +870,10 @@ impl App {
             for e in s.keyboard.release_all() {
                 s.session.send_input(e);
             }
+            if let Some(p) = s.audio.take() {
+                let (underruns, dropped) = p.stats();
+                log::info!("audio: {underruns} underrun(s), {dropped} frame(s) dropped");
+            }
             if let Some(mut link) = s.pad.take() {
                 let packets = link.sender.disconnect_all();
                 link.send(packets);
@@ -944,6 +957,11 @@ impl App {
                         && self.stream().is_some_and(|s| s.display_size != d)
                     {
                         self.fit_window(d);
+                    }
+                }
+                SessionEvent::Audio(a) => {
+                    if let Some(p) = s.audio.as_mut() {
+                        p.push(&a.data);
                     }
                 }
                 SessionEvent::HostText(t) => log::info!("host says: {t}"),
