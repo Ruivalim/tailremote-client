@@ -18,6 +18,14 @@ TailRemote's own viewer runs in the browser, which is great for "open a link and
 
 This is an independent project, not affiliated with TailRemote.
 
+<p align="center">
+  <img src="docs/images/session.png" alt="A Linux desktop running fastfetch, shown in the TailRemote client window on a Mac">
+</p>
+
+| Connection screen | Session toolbar |
+| --- | --- |
+| <img src="docs/images/connect.png" alt="Connection screen listing the two monitors of a host found on the tailnet"> | <img src="docs/images/lock-screen.png" alt="Remote lock screen with the toolbar on top: pin, displays, Maxxing and Sound"> |
+
 ## Features
 
 - Finds TailRemote hosts on your tailnet by itself, remembers the last one.

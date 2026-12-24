@@ -20,5 +20,4 @@ What is still open, roughly in the order it would matter day to day. Items leave
 ## App and distribution
 
 - Signed and notarized build. The ad-hoc signature makes macOS ask for Accessibility again after every new build.
-- A screenshot in the README.
 - Front ends for Windows and Linux clients (the core is already portable; each needs a window, a decoder and a keyboard hook).
