@@ -9,7 +9,8 @@
 //! Annex B stream to a file (playable with ffplay/ffprobe). `--wiggle` moves
 //! the remote pointer in a small circle around the screen centre, to check
 //! the input path end to end. `pad` talks to `tr-pad` on the host: it holds
-//! A for a second, sweeps the left stick, then disconnects the pad.
+//! A for a second, sweeps the left stick, then disconnects the pad. `mouse`
+//! moves the host's pointer 200 to the right and back, and prints the ping.
 
 use std::fs::File;
 use std::io::Write;
@@ -24,7 +25,7 @@ use tr_core::{Codec, HostClient, Session, SessionConfig, SessionEvent};
 fn usage() -> ExitCode {
     eprintln!(
         "usage:\n  tr-probe scan\n  tr-probe connect <host> [--seconds N] [--dump FILE] \
-         [--display ID] [--h265] [--wiggle] [--audio]\n  tr-probe pad <host> [--port N]"
+         [--display ID] [--h265] [--wiggle] [--audio]\n  tr-probe pad <host> [--port N]\n  tr-probe mouse <host> [--port N]"
     );
     ExitCode::from(2)
 }
@@ -36,6 +37,7 @@ fn main() -> ExitCode {
         Some("scan") => scan(),
         Some("connect") if args.len() >= 2 => connect(&args[1], &args[2..]),
         Some("pad") if args.len() >= 2 => pad(&args[1], &args[2..]),
+        Some("mouse") if args.len() >= 2 => mouse(&args[1], &args[2..]),
         _ => return usage(),
     };
     match result {
@@ -144,6 +146,87 @@ fn pad(host: &str, rest: &[String]) -> Res {
         send(None)?;
     }
     eprintln!("done");
+    Ok(())
+}
+
+fn mouse(host: &str, rest: &[String]) -> Res {
+    use std::net::{ToSocketAddrs, UdpSocket};
+    use tr_core::mouse::{Ack, MouseState, Packet};
+    use tr_core::pad;
+
+    let port = match rest {
+        [] => pad::DEFAULT_PORT,
+        [flag, v] if flag == "--port" => v.parse()?,
+        _ => return Err("usage: tr-probe mouse <host> [--port N]".into()),
+    };
+    let addr = (host, port)
+        .to_socket_addrs()?
+        .find(|a| a.is_ipv4())
+        .ok_or_else(|| format!("{host} has no IPv4 address"))?;
+    let sock = UdpSocket::bind("0.0.0.0:0")?;
+    sock.set_read_timeout(Some(Duration::from_millis(500)))?;
+    let session = std::process::id();
+    let mut trips = Vec::new();
+    let mut lost = 0;
+    let mut status = None;
+    // Stay put for a second first: a new device takes a moment to be seen.
+    let still = std::iter::repeat_n(0, 60);
+    let path = still.chain(0..=100).chain((0..100).rev());
+    let mut last = 0;
+    for (i, step) in path.enumerate() {
+        last = i as u32 + 1;
+        let sent = Instant::now();
+        let p = Packet {
+            state: Some(MouseState {
+                x: step * 2,
+                ..MouseState::default()
+            }),
+            want_ack: true,
+            session,
+            seq: last,
+        };
+        sock.send_to(&p.encode(), addr)?;
+        let mut buf = [0u8; 64];
+        loop {
+            match sock.recv(&mut buf) {
+                Ok(n) => match Ack::decode(&buf[..n]) {
+                    Some(a) if a.seq == last => {
+                        trips.push(sent.elapsed());
+                        status = Some(a.status);
+                        break;
+                    }
+                    _ => {}
+                },
+                Err(_) => {
+                    lost += 1;
+                    break;
+                }
+            }
+        }
+        if status.is_none() && lost >= 4 {
+            return Err("no answer: is an up to date tr-pad running there?".into());
+        }
+        std::thread::sleep(Duration::from_millis(16).saturating_sub(sent.elapsed()));
+    }
+    for k in 1..=3 {
+        let p = Packet {
+            state: None,
+            want_ack: false,
+            session,
+            seq: last + k,
+        };
+        sock.send_to(&p.encode(), addr)?;
+    }
+    trips.sort();
+    let at = |q: usize| trips[(trips.len() - 1) * q / 100];
+    println!(
+        "{:?}: {} answers, {lost} lost, median {:?}, p95 {:?}, max {:?}",
+        status.expect("has answers"),
+        trips.len(),
+        at(50),
+        at(95),
+        at(100)
+    );
     Ok(())
 }
 

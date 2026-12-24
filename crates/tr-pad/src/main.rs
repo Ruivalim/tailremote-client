@@ -1,5 +1,6 @@
-//! `tr-pad`: gamepad daemon for the host. Receives pad state from the
-//! TailRemote client over UDP and plays it on virtual Xbox 360 pads.
+//! `tr-pad`: gamepad and game mouse daemon for the host. Receives their
+//! state from the TailRemote client over UDP and plays it on virtual Xbox
+//! 360 pads and a virtual mouse.
 //!
 //!   tr-pad [--bind ADDR] [--port N]
 //!
@@ -9,6 +10,7 @@
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
 mod daemon;
+mod mouse;
 #[cfg(target_os = "linux")]
 mod uinput;
 mod xpad;
@@ -19,6 +21,7 @@ use std::process::ExitCode;
 fn main() -> ExitCode {
     use std::net::{SocketAddr, UdpSocket};
     use std::time::{Duration, Instant};
+    use tr_core::mouse::Packet as MousePacket;
     use tr_core::pad::{DEFAULT_PORT, Packet};
 
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
@@ -57,13 +60,24 @@ fn main() -> ExitCode {
     log::info!("listening on udp {addr}");
 
     let mut daemon = daemon::Daemon::new(uinput::Uinput::xbox360);
+    let mut mouse = mouse::Mouse::new(uinput::Uinput::mouse, Instant::now());
     let mut buf = [0u8; 64];
     loop {
         match socket.recv_from(&mut buf) {
-            Ok((n, from)) => match Packet::decode(&buf[..n]) {
-                Some(p) => daemon.on_packet(p, Instant::now()),
-                None => log::debug!("ignoring {n} byte datagram from {from}"),
-            },
+            Ok((n, from)) => {
+                let now = Instant::now();
+                if let Some(p) = Packet::decode(&buf[..n]) {
+                    daemon.on_packet(p, now);
+                } else if let Some(p) = MousePacket::decode(&buf[..n]) {
+                    if let Some(ack) = mouse.on_packet(p, now)
+                        && let Err(e) = socket.send_to(&ack.encode(), from)
+                    {
+                        log::debug!("ack to {from}: {e}");
+                    }
+                } else {
+                    log::debug!("ignoring {n} byte datagram from {from}");
+                }
+            }
             Err(e)
                 if matches!(
                     e.kind(),
@@ -72,6 +86,7 @@ fn main() -> ExitCode {
             Err(e) => log::warn!("recv: {e}"),
         }
         daemon.tick(Instant::now());
+        mouse.tick(Instant::now());
     }
 }
 

@@ -11,9 +11,10 @@ What is still open, roughly in the order it would matter day to day. Items leave
 
 ## Input
 
+- Game mouse without the Mac's pointer acceleration (macOS has unaccelerated deltas in its events).
 - Gamepad rumble: the way back, from `tr-pad` to the app, does not exist yet.
 - Gamepad motion and touchpad (DualSense, DualShock).
-- `tr-pad` on Windows and macOS hosts (today it is Linux only, uinput).
+- `tr-pad`, so gamepads and the game mouse, on Windows and macOS hosts (today it is Linux only, uinput).
 - Configurable Cmd mapping (today Mac Cmd always arrives as Super/Meta).
 - Mouse wheel: 40 px per line for mice without precise deltas is a guess; tune it against real apps.
 

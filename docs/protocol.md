@@ -10,7 +10,7 @@ Base URL: `https://<magicdns-name>:7443` (served by `tailscale serve`). Requests
 | --- | --- | --- |
 | GET | `/api/status` | `name`, `platform`, `codecs` (`["H265","H264"]`), `displays[]` (`id`, `pixelWidth`, `pixelHeight`, `primary`...), `sameDevice`, `sessions[]` |
 | POST | `/api/offer` | Body below. Answer: `{"sessionID", "sdp"}` |
-| POST | `/api/sessions/<id>/stream` | Changes a running session: `fps` (30, 60, 90 or 120), and with `updateBitrate: true` also `maxBitrateMbps` (1 to 50, `null` for no cap) |
+| POST | `/api/sessions/<id>/stream` | Changes a running session: `fps` (30, 60, 90 or 120), and with `updateBitrate: true` also `maxBitrateMbps` (1 to 50, `null` for no cap). `showCursor` alone turns the cursor in the picture on or off |
 | POST | `/api/sessions/<id>/display` | Shows another display (`displayId`, optional `fps`) on the same session; a keyframe in the new size follows |
 | DELETE | `/api/sessions/<id>` | Ends the session right away |
 
@@ -58,3 +58,10 @@ The host has no gamepad support, so controllers go to `tr-pad` (`crates/tr-pad`)
 - `session` (random per client run) plus `seq` drop reordered and duplicate datagrams; a new session starts over.
 - The daemon creates a uinput device with the ids of a wired Xbox 360 pad (045e:028e) and the button and axis codes of the kernel's xpad driver, which is what Steam and SDL map.
 
+## Game mouse side channel (this project, not TailRemote)
+
+Every pointer message of the host protocol is absolute, so relative movement also goes to `tr-pad`, on the same port. Datagrams have 32 bytes, like the gamepad ones, and another magic; the layout is documented and pinned by tests in `crates/tr-core/src/mouse.rs`.
+
+- Movement and wheel are running totals: the daemon plays the difference to the last packet it saw, so a lost packet costs nothing. The first packet of a session, or after a pause, only sets the origin.
+- The client sends on every change and at least every 100 ms. After 500 ms of silence the daemon releases the buttons, and movement made meanwhile is dropped.
+- Packets every 100 ms ask for an ack (16 bytes, sent to the sender), which gives the ping and says whether the virtual mouse exists. With game mode off, the same packets measure the ping without creating a device.

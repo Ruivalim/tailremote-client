@@ -1,5 +1,5 @@
 [Unit]
-Description=TailRemote client gamepad daemon (virtual Xbox 360 pads over uinput)
+Description=TailRemote client gamepad and game mouse daemon (virtual devices over uinput)
 Documentation=https://github.com/Ruivalim/tailremote-client#gamepads
 
 [Service]

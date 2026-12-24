@@ -141,19 +141,29 @@ pub enum KeyAction {
     /// The escape shortcut was pressed: send these key-ups (everything the
     /// host still holds), then release capture and close the session.
     Escape(Vec<InputEvent>),
+    /// The game mouse shortcut was pressed: send these key-ups, then switch
+    /// the mouse over.
+    ToggleGame(Vec<InputEvent>),
 }
 
 #[derive(Debug, Default)]
 pub struct Keyboard {
     hotkey: Hotkey,
+    game: Option<Hotkey>,
+    /// Key of a shortcut that is still down: its repeats are not for the
+    /// host.
+    swallowed: Option<String>,
     /// DOM codes the host has seen go down and not up, in press order.
     held: Vec<String>,
 }
 
 impl Keyboard {
-    pub fn new(hotkey: Hotkey) -> Self {
+    /// `hotkey` wins if both shortcuts are the same.
+    pub fn new(hotkey: Hotkey, game: Hotkey) -> Self {
         Self {
             hotkey,
+            game: Some(game),
+            swallowed: None,
             held: Vec::new(),
         }
     }
@@ -175,9 +185,20 @@ impl Keyboard {
         if code.is_empty() {
             return KeyAction::Send(Vec::new());
         }
+        if self.swallowed.as_deref() == Some(code) {
+            if down && repeat {
+                return KeyAction::Send(Vec::new());
+            }
+            self.swallowed = None;
+        }
         if down {
-            if code == self.hotkey.code && self.mods() == self.hotkey.mods {
+            let pressed = |h: &Hotkey| code == h.code && self.mods() == h.mods;
+            if pressed(&self.hotkey) {
                 return KeyAction::Escape(self.release_all());
+            }
+            if self.game.as_ref().is_some_and(pressed) {
+                self.swallowed = Some(code.to_string());
+                return KeyAction::ToggleGame(self.release_all());
             }
             let already = self.held.iter().any(|c| c == code);
             if !already {
@@ -240,7 +261,7 @@ mod tests {
     fn sent(a: KeyAction) -> Vec<InputEvent> {
         match a {
             KeyAction::Send(v) => v,
-            KeyAction::Escape(_) => panic!("unexpected escape"),
+            other => panic!("unexpected {other:?}"),
         }
     }
 
@@ -347,6 +368,38 @@ mod tests {
         assert!(matches!(&v[0], InputEvent::Key { repeat: true, .. }));
         assert_eq!(k.held(), ["KeyA"]);
         assert!(sent(k.handle("", true, false)).is_empty());
+    }
+
+    #[test]
+    fn game_shortcut_releases_and_its_repeats_never_reach_the_host() {
+        let mut k = Keyboard::new(
+            Hotkey::default(),
+            "Ctrl+Option+Shift+G".parse::<Hotkey>().unwrap(),
+        );
+        for m in ["ControlLeft", "AltLeft", "ShiftLeft"] {
+            k.handle(m, true, false);
+        }
+        let KeyAction::ToggleGame(ups) = k.handle("KeyG", true, false) else {
+            panic!("expected the game toggle");
+        };
+        assert_eq!(ups.len(), 3);
+        // Still holding the chord: neither a toggle per repeat nor a "g".
+        assert!(sent(k.handle("KeyG", true, true)).is_empty());
+        assert!(sent(k.handle("KeyG", false, false)).is_empty());
+        // Afterwards G is an ordinary key again.
+        assert_eq!(sent(k.handle("KeyG", true, false)).len(), 1);
+    }
+
+    #[test]
+    fn escape_wins_over_an_identical_game_shortcut() {
+        let mut k = Keyboard::new(Hotkey::default(), Hotkey::default());
+        for m in ["ControlLeft", "AltLeft", "ShiftLeft"] {
+            k.handle(m, true, false);
+        }
+        assert!(matches!(
+            k.handle("KeyQ", true, false),
+            KeyAction::Escape(_)
+        ));
     }
 
     #[test]

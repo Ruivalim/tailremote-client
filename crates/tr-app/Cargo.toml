@@ -30,7 +30,7 @@ objc2-quartz-core = { version = "0.3", default-features = false, features = ["st
 objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "objc2-quartz-core", "objc2-core-media", "AVSampleBufferDisplayLayer", "AVSampleBufferVideoRenderer", "AVQueuedSampleBufferRendering", "AVAnimation", "block2"] }
 objc2-core-media = { version = "0.3", default-features = false, features = ["std", "CMBase", "CMBlockBuffer", "CMFormatDescription", "CMSampleBuffer", "CMTime", "CMSync", "objc2-core-video"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFBase", "CFString", "CFArray", "CFDictionary", "CFNumber", "CFRunLoop", "CFMachPort", "CFCGTypes"] }
-objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGColor", "CGEvent", "CGEventTypes", "CGRemoteOperation"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGColor", "CGError", "CGEvent", "CGEventTypes", "CGRemoteOperation", "libc"] }
 objc2-audio-toolbox = { version = "0.3", default-features = false, features = ["std", "objc2-core-audio-types", "AUComponent", "AudioComponent", "AudioConverter", "AudioOutputUnit", "AudioUnitProperties"] }
 objc2-core-audio-types = { version = "0.3", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
 objc2-game-controller = { version = "0.3", default-features = false, features = ["std", "GCController", "GCExtendedGamepad", "GCControllerButtonInput", "GCControllerAxisInput", "GCControllerDirectionPad", "GCControllerElement", "GCPhysicalInputProfile", "GCDevice"] }

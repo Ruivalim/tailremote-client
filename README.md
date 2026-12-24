@@ -34,7 +34,8 @@ This is an independent project, not affiliated with TailRemote.
 - Mouse and keyboard as the host expects them: pointer mapped to the picture (letterboxed), keys as DOM codes, Cmd arriving as Super/Meta.
 - Full keyboard capture while the window is focused: Cmd+Tab, Cmd+Space, Mission Control, Ctrl+Arrow go to the host.
 - Gamepads: controllers paired with the Mac show up on a Linux host as Xbox 360 pads, through a small companion daemon (TailRemote itself has no gamepad support). See [Gamepads](#gamepads).
-- A toolbar over the picture, like the web viewer's: pin, switch the host's display without reconnecting, Maxxing or Data Saver, and sound. It hides after a moment; click the small handle at the top to bring it back.
+- Game mouse: relative movement for games that turn a camera with the mouse, on Linux hosts through the same daemon. See [Game mouse](#game-mouse).
+- A toolbar over the picture, like the web viewer's: pin, switch the host's display without reconnecting, Maxxing or Data Saver, sound, game mouse, and a meter with frames per second and ping. It hides after a moment; click the small handle at the top to bring it back.
 - An escape hatch, Ctrl+Option+Shift+Q by default: releases every held key on the host, gives the keyboard back and returns to the connection screen.
 - Small: plain Rust plus Apple's frameworks through [objc2](https://github.com/madsmtm/objc2), WebRTC through [str0m](https://github.com/algesten/str0m). No Electron, no GUI toolkit.
 
@@ -95,6 +96,16 @@ Or from a checkout on the Mac, over SSH: `make pad-install HOST=<host>`. `./targ
 
 The controller goes to the host only while the TailRemote window is focused and connected; otherwise the host sees it at rest. While connected, the Home, Menu and Options buttons go to the host instead of opening macOS overlays. Not done yet: rumble, motion and touchpad, and Windows or macOS hosts.
 
+## Game mouse
+
+TailRemote sends where the pointer is, not how far it moved, so first person games cannot turn the camera. The Game button in the toolbar (or Ctrl+Option+Shift+G) switches the mouse to relative movement: the Mac's pointer is held and hidden, movement, buttons and wheel go to a virtual mouse that `tr-pad` creates on the host, and the host draws its own cursor into the picture so menus still work. The same shortcut gives the mouse back; so does the window losing focus.
+
+It needs the `tr-pad` from [Gamepads](#gamepads), in a version that knows about it: install it again if the app says there is no answer. Movement is what macOS reports, with the pointer speed and acceleration set on the Mac.
+
+The FPS button shows frames per second, the average ping and its peak over the last 5 seconds (the ping also comes from `tr-pad`). The host only sends frames when something changes, so a still screen shows a low number. If the peak is far above the average, the network is what stutters: use a cable, or check whether AirDrop's radio is in the way by turning it off for a moment with `sudo ifconfig awdl0 down` (macOS may turn it on again by itself).
+
+`./target/release/tr-probe mouse <host>` moves the host's pointer 200 to the right and back, and prints the ping, to check the host side without the app.
+
 ## Settings
 
 `~/Library/Application Support/tailremote/config.json`, created on first run:
@@ -103,6 +114,8 @@ The controller goes to the host only while the TailRemote window is focused and 
 | --- | --- | --- |
 | `last_host` | | URL of the last host, shown first and prefilled |
 | `release_shortcut` | `"Ctrl+Option+Shift+Q"` | Escape hatch; modifiers Ctrl, Option, Shift, Cmd plus one key (`"Cmd+Ctrl+F12"`, `"Ctrl+Option+Esc"`) |
+| `game_shortcut` | `"Ctrl+Option+Shift+G"` | Switches the game mouse on and off |
+| `show_stats` | `false` | Show frames per second and ping (the toolbar's FPS button) |
 | `capture_system_keys` | `true` | Send system shortcuts to the host (also a checkbox on the connection screen) |
 | `client_id` | random | Identifies this client to the host |
 | `displays` | | Display last used on each host |
@@ -127,7 +140,7 @@ The host serves an HTTPS API on the tailnet (via `tailscale serve`, port 7443 by
 
 - `crates/tr-core`: platform independent library. Host API, discovery, input wire format, WebRTC session.
 - `crates/tr-app`: the app (binary `tailremote`). Portable parts at the top (Annex B to AVCC, letterbox mapping, keyboard state and escape shortcut, config, connecting); macOS code in `src/platform/macos` (AppKit window, video layer, audio output, `NSEvent` monitor for mouse and keys, `CGEventTap` for system shortcuts).
-- `crates/tr-pad`: the host's gamepad daemon (Linux, uinput).
+- `crates/tr-pad`: the host's gamepad and game mouse daemon (Linux, uinput).
 - `crates/tr-probe`: headless CLI to test the core: `make scan` lists hosts, `make probe HOST=main DURATION=5` streams and prints stats, `--dump out.h264` saves the raw stream (`ffplay out.h264` plays it), `--wiggle` moves the remote pointer in a small circle.
 - `assets/icon.svg`: the icon source; `make icon` regenerates the `.icns` and PNG from it.
 

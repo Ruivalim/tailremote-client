@@ -9,9 +9,9 @@ use objc2::runtime::{AnyObject, Sel};
 use objc2::{MainThreadMarker, sel};
 use objc2_app_kit::{
     NSAccessibility, NSButton, NSCellImagePosition, NSColor, NSFont, NSFontWeightMedium, NSImage,
-    NSImageSymbolConfiguration, NSLayoutConstraint, NSStackView, NSUserInterfaceLayoutOrientation,
-    NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState,
-    NSVisualEffectView,
+    NSImageSymbolConfiguration, NSLayoutConstraint, NSStackView, NSTextField,
+    NSUserInterfaceLayoutOrientation, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
+    NSVisualEffectState, NSVisualEffectView,
 };
 use objc2_foundation::{NSPoint, NSString};
 use objc2_quartz_core::CALayer;
@@ -28,6 +28,11 @@ pub struct Model {
     pub display: Option<usize>,
     pub data_saver: bool,
     pub sound: bool,
+    /// The mouse is in game mode.
+    pub game: bool,
+    /// Shortcut for it, for the tooltip.
+    pub game_shortcut: String,
+    pub stats: bool,
 }
 
 /// Background of a button that is not under the pointer.
@@ -168,6 +173,67 @@ impl Item {
     }
 }
 
+/// A line of text over the top left corner of the picture. Never takes
+/// clicks: the app handles the mouse before any view sees it.
+pub struct Overlay {
+    view: Retained<NSView>,
+    label: Retained<NSTextField>,
+}
+
+impl Overlay {
+    pub fn build(mtm: MainThreadMarker, content: &NSView) -> Self {
+        let view = NSView::new(mtm);
+        view.setWantsLayer(true);
+        if let Some(l) = view.layer() {
+            l.setCornerRadius(6.0);
+        }
+        paint(
+            view.layer(),
+            &NSColor::colorWithSRGBRed_green_blue_alpha(0.0, 0.0, 0.0, 0.6),
+        );
+        let label = NSTextField::labelWithString(&NSString::new(), mtm);
+        // Digits of one width, or the text would tremble.
+        label.setFont(Some(&NSFont::monospacedDigitSystemFontOfSize_weight(
+            12.0,
+            unsafe { NSFontWeightMedium },
+        )));
+        label.setTextColor(Some(&NSColor::whiteColor()));
+        view.addSubview(&label);
+        content.addSubview(&view);
+        view.setTranslatesAutoresizingMaskIntoConstraints(false);
+        label.setTranslatesAutoresizingMaskIntoConstraints(false);
+        for c in [
+            view.leadingAnchor()
+                .constraintEqualToAnchor_constant(&content.leadingAnchor(), 10.0),
+            view.topAnchor()
+                .constraintEqualToAnchor_constant(&content.topAnchor(), 10.0),
+            label
+                .leadingAnchor()
+                .constraintEqualToAnchor_constant(&view.leadingAnchor(), 8.0),
+            label
+                .trailingAnchor()
+                .constraintEqualToAnchor_constant(&view.trailingAnchor(), -8.0),
+            label
+                .topAnchor()
+                .constraintEqualToAnchor_constant(&view.topAnchor(), 4.0),
+            label
+                .bottomAnchor()
+                .constraintEqualToAnchor_constant(&view.bottomAnchor(), -4.0),
+        ] {
+            c.setActive(true);
+        }
+        view.setHidden(true);
+        Self { view, label }
+    }
+
+    pub fn show(&self, text: Option<&str>) {
+        if let Some(t) = text {
+            self.label.setStringValue(&NSString::from_str(t));
+        }
+        self.view.setHidden(text.is_none());
+    }
+}
+
 fn contains(view: &NSView, window_point: NSPoint) -> bool {
     let p = view.convertPoint_fromView(window_point, None);
     let b = view.bounds().size;
@@ -186,6 +252,8 @@ pub struct Bar {
     more: Item,
     quality: Item,
     sound: Item,
+    game: Item,
+    stats: Item,
 }
 
 impl Bar {
@@ -217,6 +285,8 @@ impl Bar {
         let more = Item::new(mtm, target, sel!(showDisplayMenu:));
         let quality = Item::new(mtm, target, sel!(showQualityMenu:));
         let sound = Item::new(mtm, target, sel!(toggleSound:));
+        let game = Item::new(mtm, target, sel!(toggleGame:));
+        let stats = Item::new(mtm, target, sel!(toggleStats:));
 
         let display_row = row();
         let display_group = row();
@@ -230,6 +300,8 @@ impl Bar {
         stack.addArrangedSubview(&display_group);
         stack.addArrangedSubview(&quality.view);
         stack.addArrangedSubview(&sound.view);
+        stack.addArrangedSubview(&game.view);
+        stack.addArrangedSubview(&stats.view);
 
         let view = NSVisualEffectView::new(mtm);
         view.setMaterial(NSVisualEffectMaterial::HUDWindow);
@@ -331,6 +403,8 @@ impl Bar {
             more,
             quality,
             sound,
+            game,
+            stats,
         }
     }
 
@@ -383,6 +457,19 @@ impl Bar {
             self.sound
                 .set("speaker.slash", "Sound", "Unmute remote sound", Fill::Muted);
         }
+        let on = |on| if on { Fill::Active } else { Fill::Clear };
+        self.game.set(
+            "cursorarrow.motionlines",
+            "Game",
+            &format!("Game mouse, for turning the camera ({})", m.game_shortcut),
+            on(m.game),
+        );
+        self.stats.set(
+            "speedometer",
+            "FPS",
+            "Show frames per second and ping",
+            on(m.stats),
+        );
     }
 
     /// The bar, or the handle in its place.
@@ -408,9 +495,16 @@ impl Bar {
     /// Highlight the button under the pointer, if any.
     pub fn hover(&self, p: Option<NSPoint>) {
         let on = |i: &Item| i.hover(p.is_some_and(|p| contains(&i.view, p)));
-        [&self.pin, &self.more, &self.quality, &self.sound]
-            .into_iter()
-            .for_each(on);
+        [
+            &self.pin,
+            &self.more,
+            &self.quality,
+            &self.sound,
+            &self.game,
+            &self.stats,
+        ]
+        .into_iter()
+        .for_each(on);
         self.displays.borrow().iter().for_each(|(i, _)| on(i));
     }
 

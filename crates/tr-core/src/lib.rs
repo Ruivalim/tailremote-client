@@ -5,6 +5,7 @@
 pub mod api;
 pub mod discovery;
 pub mod input;
+pub mod mouse;
 pub mod pad;
 pub mod session;
 

@@ -239,6 +239,16 @@ impl HostClient {
         self.post_session(session_id, "stream", &mode.body())
     }
 
+    /// Have the host draw its cursor into the picture, or stop. Off by
+    /// default, since the app shows the local one.
+    pub fn set_show_cursor(&self, session_id: &str, show: bool) -> Result<(), ApiError> {
+        self.post_session(
+            session_id,
+            "stream",
+            &serde_json::json!({"showCursor": show}),
+        )
+    }
+
     /// Point a running session at another display. The stream goes on over
     /// the same connection, starting with a keyframe in the new size.
     pub fn switch_display(
@@ -403,6 +413,15 @@ mod tests {
             json_body(&req),
             serde_json::json!({"fps": 60, "updateBitrate": true, "maxBitrateMbps": null})
         );
+    }
+
+    #[test]
+    fn show_cursor_leaves_the_stream_mode_alone() {
+        let (client, t) = serve_once("200 OK", "{}");
+        client.set_show_cursor("s1", true).unwrap();
+        let req = t.join().unwrap();
+        assert!(req.starts_with("POST /api/sessions/s1/stream "), "{req}");
+        assert_eq!(json_body(&req), serde_json::json!({"showCursor": true}));
     }
 
     #[test]

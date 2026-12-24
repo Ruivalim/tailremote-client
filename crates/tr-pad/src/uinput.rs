@@ -1,4 +1,4 @@
-//! Virtual Xbox 360 pad through /dev/uinput (Linux).
+//! Virtual Xbox 360 pads and mouse through /dev/uinput (Linux).
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
@@ -6,6 +6,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 
 use crate::daemon::Device;
+use crate::mouse;
 use crate::xpad::{self, Ev};
 
 /// `_IOW('U', nr, size)` from <linux/uinput.h>.
@@ -23,7 +24,10 @@ const UI_DEV_SETUP: u64 = iow(3, size_of::<libc::uinput_setup>());
 const UI_ABS_SETUP: u64 = iow(4, size_of::<libc::uinput_abs_setup>());
 const UI_SET_EVBIT: u64 = iow(100, size_of::<libc::c_int>());
 const UI_SET_KEYBIT: u64 = iow(101, size_of::<libc::c_int>());
+const UI_SET_RELBIT: u64 = iow(102, size_of::<libc::c_int>());
 const UI_SET_ABSBIT: u64 = iow(103, size_of::<libc::c_int>());
+
+const BUS_VIRTUAL: u16 = 0x06;
 
 pub struct Uinput {
     file: File,
@@ -37,13 +41,70 @@ fn check(r: libc::c_int, what: &str) -> io::Result<()> {
     Ok(())
 }
 
+fn open() -> io::Result<File> {
+    OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open("/dev/uinput")
+        .map_err(|e| io::Error::new(e.kind(), format!("/dev/uinput: {e}")))
+}
+
+/// Name the device and make it appear.
+///
+/// # Safety
+/// `fd` must be an open uinput descriptor with its event bits set.
+unsafe fn create(fd: libc::c_int, name: &str, id: libc::input_id) -> io::Result<()> {
+    // SAFETY: plain ioctls with the argument types the kernel expects.
+    unsafe {
+        let mut setup: libc::uinput_setup = std::mem::zeroed();
+        setup.id = id;
+        for (dst, src) in setup.name.iter_mut().zip(name.bytes().take(79)) {
+            *dst = src as libc::c_char;
+        }
+        check(libc::ioctl(fd, UI_DEV_SETUP as _, &setup), "UI_DEV_SETUP")?;
+        check(libc::ioctl(fd, UI_DEV_CREATE as _), "UI_DEV_CREATE")
+    }
+}
+
 impl Uinput {
+    pub fn mouse() -> io::Result<Self> {
+        let file = open()?;
+        let fd = file.as_raw_fd();
+        // SAFETY: plain ioctls on our own fd with the argument types the
+        // kernel expects for each request.
+        unsafe {
+            for ev in [xpad::EV_KEY, mouse::EV_REL, xpad::EV_SYN] {
+                check(
+                    libc::ioctl(fd, UI_SET_EVBIT as _, libc::c_int::from(ev)),
+                    "UI_SET_EVBIT",
+                )?;
+            }
+            for &(_, code) in mouse::KEYS {
+                check(
+                    libc::ioctl(fd, UI_SET_KEYBIT as _, libc::c_int::from(code)),
+                    "UI_SET_KEYBIT",
+                )?;
+            }
+            for &code in mouse::AXES {
+                check(
+                    libc::ioctl(fd, UI_SET_RELBIT as _, libc::c_int::from(code)),
+                    "UI_SET_RELBIT",
+                )?;
+            }
+            // No ids of a real product: nothing needs to recognise it.
+            let id = libc::input_id {
+                bustype: BUS_VIRTUAL,
+                vendor: 0,
+                product: 0,
+                version: 1,
+            };
+            create(fd, "TailRemote mouse", id)?;
+        }
+        Ok(Self { file })
+    }
+
     pub fn xbox360(index: u8) -> io::Result<Self> {
-        let file = OpenOptions::new()
-            .write(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open("/dev/uinput")
-            .map_err(|e| io::Error::new(e.kind(), format!("/dev/uinput: {e}")))?;
+        let file = open()?;
         let fd = file.as_raw_fd();
         // SAFETY: plain ioctls on our own fd with the argument types the
         // kernel expects for each request.
@@ -73,17 +134,13 @@ impl Uinput {
                 abs.absinfo.flat = flat;
                 check(libc::ioctl(fd, UI_ABS_SETUP as _, &abs), "UI_ABS_SETUP")?;
             }
-            let mut setup: libc::uinput_setup = std::mem::zeroed();
-            setup.id.bustype = xpad::BUS_USB;
-            setup.id.vendor = xpad::VENDOR;
-            setup.id.product = xpad::PRODUCT;
-            setup.id.version = xpad::VERSION;
-            let name = format!("TailRemote pad {index} (Xbox 360)");
-            for (dst, src) in setup.name.iter_mut().zip(name.bytes().take(79)) {
-                *dst = src as libc::c_char;
-            }
-            check(libc::ioctl(fd, UI_DEV_SETUP as _, &setup), "UI_DEV_SETUP")?;
-            check(libc::ioctl(fd, UI_DEV_CREATE as _), "UI_DEV_CREATE")?;
+            let id = libc::input_id {
+                bustype: xpad::BUS_USB,
+                vendor: xpad::VENDOR,
+                product: xpad::PRODUCT,
+                version: xpad::VERSION,
+            };
+            create(fd, &format!("TailRemote pad {index} (Xbox 360)"), id)?;
         }
         Ok(Self { file })
     }
@@ -133,6 +190,7 @@ mod tests {
         assert_eq!(UI_ABS_SETUP, 0x401c_5504);
         assert_eq!(UI_SET_EVBIT, 0x4004_5564);
         assert_eq!(UI_SET_KEYBIT, 0x4004_5565);
+        assert_eq!(UI_SET_RELBIT, 0x4004_5566);
         assert_eq!(UI_SET_ABSBIT, 0x4004_5567);
     }
 }

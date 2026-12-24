@@ -114,6 +114,10 @@ impl SessionControl {
         self.host.set_stream_mode(&self.session_id, mode)
     }
 
+    pub fn show_cursor(&self, show: bool) -> Result<(), ApiError> {
+        self.host.set_show_cursor(&self.session_id, show)
+    }
+
     pub fn switch_display(&self, display_id: &str, mode: StreamMode) -> Result<(), ApiError> {
         self.host.switch_display(&self.session_id, display_id, mode)
     }

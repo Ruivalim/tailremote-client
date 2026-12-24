@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::keys::Hotkey;
 
+const DEFAULT_GAME_SHORTCUT: &str = "Ctrl+Option+Shift+G";
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -17,6 +19,10 @@ pub struct Config {
     pub displays: BTreeMap<String, String>,
     /// Escape shortcut, e.g. `Ctrl+Option+Shift+Q`.
     pub release_shortcut: String,
+    /// Shortcut that switches the game mouse on and off.
+    pub game_shortcut: String,
+    /// Show frames per second and ping over the picture.
+    pub show_stats: bool,
     /// Capture system shortcuts (Cmd+Tab...) while the window has focus.
     pub capture_system_keys: bool,
     /// Stable id sent with offers; the host uses it to tell viewers apart.
@@ -39,6 +45,8 @@ impl Default for Config {
             last_host: None,
             displays: BTreeMap::new(),
             release_shortcut: Hotkey::default().to_string(),
+            game_shortcut: DEFAULT_GAME_SHORTCUT.into(),
+            show_stats: false,
             capture_system_keys: true,
             client_id: String::new(),
             audio: true,
@@ -86,6 +94,14 @@ impl Config {
         self.release_shortcut.parse().unwrap_or_else(|e| {
             log::warn!("{e}; using {}", Hotkey::default());
             Hotkey::default()
+        })
+    }
+
+    /// The game mouse shortcut, falling back like [`Config::hotkey`].
+    pub fn game_hotkey(&self) -> Hotkey {
+        self.game_shortcut.parse().unwrap_or_else(|e| {
+            log::warn!("{e}; using {DEFAULT_GAME_SHORTCUT}");
+            DEFAULT_GAME_SHORTCUT.parse().expect("the default parses")
         })
     }
 
@@ -164,8 +180,10 @@ mod tests {
     fn bad_shortcut_falls_back_to_default() {
         let c = Config {
             release_shortcut: "Q".into(),
+            game_shortcut: "nonsense+".into(),
             ..Config::default()
         };
         assert_eq!(c.hotkey(), Hotkey::default());
+        assert_eq!(c.game_hotkey().to_string(), DEFAULT_GAME_SHORTCUT);
     }
 }

@@ -10,18 +10,20 @@ mod audio;
 mod bar;
 mod gamepad;
 pub mod keymap;
+mod pointer;
 mod tap;
 mod ui;
 mod video;
 
 use std::cell::RefCell;
+use std::io::ErrorKind;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::ptr::NonNull;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use block2::RcBlock;
@@ -39,6 +41,7 @@ use objc2_foundation::{
 use tr_core::api::{Display, StreamMode};
 use tr_core::discovery::{self, DEFAULT_PORT, FoundHost};
 use tr_core::input::{Button, InputEvent};
+use tr_core::mouse::Ack;
 use tr_core::session::{Notify, SessionControl};
 use tr_core::{Session, SessionEvent};
 
@@ -48,6 +51,8 @@ use crate::connect::{self, Connected};
 use crate::geometry;
 use crate::hosts::{self, Pick};
 use crate::keys::{KeyAction, Keyboard};
+use crate::meter::{self, Frames};
+use crate::mouse::{Health, MouseSender};
 use crate::pads::{self, PadSender};
 use crate::reveal::Reveal;
 use tap::{KeyKind, Tap};
@@ -58,6 +63,10 @@ use video::{Push, Video};
 const LINE_PIXELS: f64 = 40.0;
 /// Do not ask the host for keyframes more often than this.
 const KEYFRAME_INTERVAL: Duration = Duration::from_millis(500);
+/// How often the numbers over the picture change.
+const STATS_INTERVAL: Duration = Duration::from_millis(500);
+/// How long a notice stays over the picture.
+const NOTICE_TIME: Duration = Duration::from_secs(5);
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -100,6 +109,9 @@ struct Stream {
     /// Controllers to `tr-pad` on the host, when enabled and the host's IP
     /// is known.
     pad: Option<PadLink>,
+    /// The game mouse, also through `tr-pad`; its answers give the ping.
+    mouse: Option<MouseLink>,
+    frames: Frames,
     /// The host's audio, when enabled and an output device opened.
     audio: Option<audio::Player>,
     /// Whether the session carries audio at all; without it, unmuting
@@ -113,6 +125,8 @@ struct Stream {
 enum Change {
     Mode(StreamMode),
     Display(String, StreamMode),
+    /// Whether the host draws its cursor into the picture.
+    Cursor(bool),
 }
 
 struct PadLink {
@@ -127,6 +141,46 @@ impl PadLink {
             if let Err(e) = self.socket.send_to(&p.encode(), self.addr) {
                 log::debug!("gamepad send to {}: {e}", self.addr);
             }
+        }
+    }
+}
+
+struct MouseLink {
+    sender: MouseSender,
+    socket: UdpSocket,
+    addr: SocketAddr,
+    /// Answers with the time they came in, from a thread that waits for
+    /// them: polling would add its own interval to the ping.
+    acks: Receiver<(Ack, Instant)>,
+    /// Dropped with the link, which ends that thread.
+    _alive: Arc<()>,
+}
+
+impl MouseLink {
+    fn open(addr: SocketAddr) -> std::io::Result<Self> {
+        let socket = UdpSocket::bind("0.0.0.0:0")?;
+        // Only that host's answers.
+        socket.connect(addr)?;
+        let rx_socket = socket.try_clone()?;
+        rx_socket.set_read_timeout(Some(Duration::from_secs(1)))?;
+        let (tx, acks) = mpsc::channel();
+        let alive = Arc::new(());
+        let watch = Arc::downgrade(&alive);
+        std::thread::Builder::new()
+            .name("tr-ping".into())
+            .spawn(move || receive_acks(&rx_socket, &tx, &watch))?;
+        Ok(Self {
+            sender: MouseSender::new(PadSender::random_session()),
+            socket,
+            addr,
+            acks,
+            _alive: alive,
+        })
+    }
+
+    fn send(&self, p: tr_core::mouse::Packet) {
+        if let Err(e) = self.socket.send(&p.encode()) {
+            log::debug!("mouse send to {}: {e}", self.addr);
         }
     }
 }
@@ -158,6 +212,11 @@ struct App {
     reveal: Reveal,
     /// A toolbar menu is open: keys belong to it, not to the host.
     menu_open: bool,
+    /// The mouse is captured and goes to the host as movement.
+    game: Option<pointer::Capture>,
+    /// Text over the picture until a moment.
+    notice: Option<(String, Instant)>,
+    stats_shown: Option<Instant>,
     /// Menu bar "Display" menu, filled while streaming.
     display_menu: Retained<NSMenu>,
     wake_pending: Arc<AtomicBool>,
@@ -217,6 +276,9 @@ pub fn run(host: Option<String>) -> ExitCode {
         pad_timer: None,
         reveal: Reveal::new(false, Instant::now()),
         menu_open: false,
+        game: None,
+        notice: None,
+        stats_shown: None,
         display_menu,
         wake_pending: Arc::new(AtomicBool::new(false)),
         closing: Closing::default(),
@@ -338,6 +400,19 @@ fn on_set_data_saver(on: bool) {
 
 fn on_toggle_sound() {
     with_app(App::toggle_sound);
+}
+
+fn on_toggle_game() {
+    with_app(App::toggle_game);
+}
+
+fn on_toggle_stats() {
+    with_app(|a| {
+        a.config.show_stats = !a.config.show_stats;
+        a.save_config();
+        a.stats_shown = None;
+        a.update_bar();
+    });
 }
 
 /// Hide the toolbar when its time is up, else come back when it may be.
@@ -504,6 +579,28 @@ fn install_monitor() -> Option<Retained<AnyObject>> {
     unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &block) }
 }
 
+fn mouse_button(n: isize) -> Option<Button> {
+    match n {
+        0 => Some(Button::Left),
+        1 => Some(Button::Right),
+        2 => Some(Button::Middle),
+        3 => Some(Button::Back),
+        4 => Some(Button::Forward),
+        _ => None,
+    }
+}
+
+/// How far the viewport moves, y downwards. AppKit's deltas say where the
+/// content moves instead.
+fn wheel_pixels(e: &NSEvent) -> (f64, f64) {
+    let k = if e.hasPreciseScrollingDeltas() {
+        1.0
+    } else {
+        LINE_PIXELS
+    };
+    (-e.scrollingDeltaX() * k, -e.scrollingDeltaY() * k)
+}
+
 impl App {
     fn save_config(&self) {
         if let Some(p) = &self.config_path
@@ -549,6 +646,7 @@ impl App {
             },
         };
         let mut escape = false;
+        let mut toggle_game = false;
         for down in edges {
             match s.keyboard.handle(code, down, repeat) {
                 KeyAction::Send(evs) => evs.into_iter().for_each(|e| s.session.send_input(e)),
@@ -556,7 +654,14 @@ impl App {
                     evs.into_iter().for_each(|e| s.session.send_input(e));
                     escape = true;
                 }
+                KeyAction::ToggleGame(evs) => {
+                    evs.into_iter().for_each(|e| s.session.send_input(e));
+                    toggle_game = true;
+                }
             }
+        }
+        if toggle_game {
+            self.toggle_game();
         }
         if escape {
             self.end_stream(Some("Disconnected. Keyboard released."));
@@ -567,6 +672,7 @@ impl App {
     /// Key-ups for everything held and mouse-ups for pressed buttons, e.g.
     /// when the window loses focus.
     fn release_input(&mut self) {
+        self.stop_game();
         if let Some(s) = self.stream() {
             for e in s.keyboard.release_all() {
                 s.session.send_input(e);
@@ -604,7 +710,41 @@ impl App {
         }
     }
 
+    /// The mouse while in game mode: everything goes to the host.
+    fn on_game_mouse(&mut self, e: &NSEvent, ty: NSEventType) -> bool {
+        let Some(link) = self.stream().and_then(|s| s.mouse.as_mut()) else {
+            return false;
+        };
+        let m = &mut link.sender;
+        let packet = match ty {
+            NSEventType::MouseMoved
+            | NSEventType::LeftMouseDragged
+            | NSEventType::RightMouseDragged
+            | NSEventType::OtherMouseDragged => m.motion(e.deltaX(), e.deltaY()),
+            NSEventType::LeftMouseDown
+            | NSEventType::RightMouseDown
+            | NSEventType::OtherMouseDown => {
+                mouse_button(e.buttonNumber()).and_then(|b| m.button(b, true))
+            }
+            NSEventType::LeftMouseUp | NSEventType::RightMouseUp | NSEventType::OtherMouseUp => {
+                mouse_button(e.buttonNumber()).and_then(|b| m.button(b, false))
+            }
+            NSEventType::ScrollWheel => {
+                let (dx, dy) = wheel_pixels(e);
+                m.wheel(dx, dy)
+            }
+            _ => return false,
+        };
+        if let Some(p) = packet {
+            link.send(p);
+        }
+        true
+    }
+
     fn on_mouse(&mut self, e: &NSEvent, ty: NSEventType) -> bool {
+        if self.game.is_some() {
+            return self.on_game_mouse(e, ty);
+        }
         let same_window = e
             .window(self.mtm)
             .is_some_and(|w| Retained::as_ptr(&w) == Retained::as_ptr(&self.ui.window));
@@ -638,14 +778,6 @@ impl App {
             return false;
         };
         let mods = s.keyboard.mods();
-        let button = |n: isize| match n {
-            0 => Some(Button::Left),
-            1 => Some(Button::Right),
-            2 => Some(Button::Middle),
-            3 => Some(Button::Back),
-            4 => Some(Button::Forward),
-            _ => None,
-        };
         match ty {
             NSEventType::MouseMoved
             | NSEventType::LeftMouseDragged
@@ -664,7 +796,7 @@ impl App {
                 if !inside {
                     return false;
                 }
-                let Some(btn) = button(e.buttonNumber()) else {
+                let Some(btn) = mouse_button(e.buttonNumber()) else {
                     return true;
                 };
                 if !s.buttons_down.contains(&btn) {
@@ -680,7 +812,7 @@ impl App {
                 true
             }
             NSEventType::LeftMouseUp | NSEventType::RightMouseUp | NSEventType::OtherMouseUp => {
-                let Some(btn) = button(e.buttonNumber()) else {
+                let Some(btn) = mouse_button(e.buttonNumber()) else {
                     return inside;
                 };
                 let Some(i) = s.buttons_down.iter().position(|b| *b == btn) else {
@@ -700,15 +832,8 @@ impl App {
                 if !inside {
                     return false;
                 }
-                let k = if e.hasPreciseScrollingDeltas() {
-                    1.0
-                } else {
-                    LINE_PIXELS
-                };
-                // AppKit deltas point where the content moves; DOM deltas
-                // point where the viewport moves.
-                let dx = (-e.scrollingDeltaX() * k) as f32;
-                let dy = (-e.scrollingDeltaY() * k) as f32;
+                let (dx, dy) = wheel_pixels(e);
+                let (dx, dy) = (dx as f32, dy as f32);
                 if dx != 0.0 || dy != 0.0 {
                     s.session.send_input(InputEvent::Wheel { dx, dy, mods });
                 }
@@ -841,13 +966,13 @@ impl App {
             .insert(c.url.clone(), c.display.id.clone());
         self.save_config();
         let display_size = (c.display.pixel_width, c.display.pixel_height);
-        let hotkey = self.config.hotkey();
+        let keyboard = Keyboard::new(self.config.hotkey(), self.config.game_hotkey());
         let changes = apply_changes(c.session.control(), generation);
         self.video.reset();
         self.ui.show_video(true);
         self.state = State::Streaming(Box::new(Stream {
             session: c.session,
-            keyboard: Keyboard::new(hotkey),
+            keyboard,
             url: c.url,
             name: c.status.name,
             display_size,
@@ -858,6 +983,8 @@ impl App {
             window_sized: false,
             buttons_down: Vec::new(),
             pad: self.pad_link(c.host_ip),
+            mouse: self.mouse_link(c.host_ip),
+            frames: Frames::default(),
             audio: self
                 .config
                 .audio
@@ -934,6 +1061,9 @@ impl App {
             display: s.displays.iter().position(|d| d.id == s.display_id),
             data_saver: self.config.data_saver,
             sound: s.audio.is_some(),
+            game: self.game.is_some(),
+            game_shortcut: self.config.game_hotkey().to_string(),
+            stats: self.config.show_stats,
         });
         self.ui.bar.show(self.reveal.visible());
     }
@@ -1000,6 +1130,8 @@ impl App {
                 log::info!("{what} changed on the running session");
                 s.session.request_keyframe();
             }
+            // Without it the game still works, only its menus lack a cursor.
+            Err(e) if what == CURSOR => log::warn!("could not change the {what}: {e}"),
             Err(e) => {
                 log::warn!("could not change the {what}: {e}; reconnecting");
                 self.reconnect();
@@ -1067,11 +1199,118 @@ impl App {
         })
     }
 
-    fn start_pads(&mut self) {
-        if self.pad_timer.is_some() || !self.stream().is_some_and(|s| s.pad.is_some()) {
+    fn mouse_link(&self, host_ip: Option<IpAddr>) -> Option<MouseLink> {
+        let addr = SocketAddr::new(host_ip?, self.config.gamepad_port);
+        MouseLink::open(addr)
+            .map_err(|e| log::warn!("game mouse off: {e}"))
+            .ok()
+    }
+
+    fn toggle_game(&mut self) {
+        if self.game.is_some() {
+            self.stop_game();
+        } else {
+            self.start_game();
+        }
+    }
+
+    fn start_game(&mut self) {
+        self.release_input();
+        let shortcut = self.config.game_hotkey();
+        let window = self.ui.window.frame();
+        let mtm = self.mtm;
+        let Some(link) = self.stream().and_then(|s| s.mouse.as_mut()) else {
+            self.notify("Game mouse is not available: the host's address is unknown");
+            return;
+        };
+        let p = link.sender.start(Instant::now());
+        link.send(p);
+        self.game = Some(pointer::Capture::start(mtm, window));
+        self.change(Change::Cursor(true));
+        self.notify(&format!("Game mouse on. {shortcut} gives the mouse back"));
+        self.update_bar();
+        log::info!("game mouse on");
+    }
+
+    fn stop_game(&mut self) {
+        // Dropping it gives the pointer back.
+        if self.game.take().is_none() {
             return;
         }
-        gamepad::set_system_gestures(false);
+        if let Some(link) = self.stream().and_then(|s| s.mouse.as_mut()) {
+            for p in link.sender.stop() {
+                link.send(p);
+            }
+        }
+        self.change(Change::Cursor(false));
+        self.notice = None;
+        self.update_bar();
+        log::info!("game mouse off");
+    }
+
+    fn notify(&mut self, text: &str) {
+        self.notice = Some((text.to_string(), Instant::now() + NOTICE_TIME));
+        self.stats_shown = None;
+    }
+
+    /// Keepalive and ping of the game mouse, and whether it works at all.
+    fn mouse_tick(&mut self, now: Instant) {
+        let measure = self.config.show_stats;
+        let Some(link) = self.stream().and_then(|s| s.mouse.as_mut()) else {
+            return;
+        };
+        while let Ok((ack, at)) = link.acks.try_recv() {
+            link.sender.on_ack(ack, at);
+        }
+        if let Some(p) = link.sender.tick(now, measure) {
+            link.send(p);
+        }
+        let problem = match link.sender.health(now) {
+            Health::Ok => return,
+            Health::NoAnswer => {
+                "Game mouse off: no answer from tr-pad, install or update it on the host"
+            }
+            Health::NoDevice => {
+                "Game mouse off: tr-pad cannot create a mouse, check /dev/uinput on the host"
+            }
+        };
+        log::warn!("{problem}");
+        self.stop_game();
+        self.notify(problem);
+    }
+
+    /// The text over the picture: a notice, else the numbers if wanted.
+    fn show_stats(&mut self, now: Instant) {
+        if self
+            .stats_shown
+            .is_some_and(|t| now.saturating_duration_since(t) < STATS_INTERVAL)
+        {
+            return;
+        }
+        self.stats_shown = Some(now);
+        if self.notice.as_ref().is_some_and(|(_, until)| now >= *until) {
+            self.notice = None;
+        }
+        let text = match &self.notice {
+            Some((t, _)) => Some(t.clone()),
+            None if self.config.show_stats => self.stream().map(|s| {
+                let ping = s.mouse.as_mut().and_then(|m| m.sender.ping(now));
+                meter::text(s.frames.fps(now), ping)
+            }),
+            None => None,
+        };
+        self.ui.overlay.show(text.as_deref());
+    }
+
+    /// Start the timer behind the controllers, the game mouse and the
+    /// numbers.
+    fn start_pads(&mut self) {
+        if self.pad_timer.is_some() {
+            return;
+        }
+        if self.stream().is_some_and(|s| s.pad.is_some()) {
+            gamepad::set_system_gestures(false);
+        }
         let block = RcBlock::new(|_t: NonNull<NSTimer>| {
             with_app(App::pad_tick);
         });
@@ -1091,6 +1330,9 @@ impl App {
     }
 
     fn pad_tick(&mut self) {
+        let now = Instant::now();
+        self.mouse_tick(now);
+        self.show_stats(now);
         let focused = self.capturing();
         let Some(link) = self.stream().and_then(|s| s.pad.as_mut()) else {
             return;
@@ -1170,6 +1412,8 @@ impl App {
 
     /// Back to the connection screen. `message` goes in the status line.
     fn end_stream(&mut self, message: Option<&str>) {
+        self.stop_game();
+        self.notice = None;
         self.generation += 1;
         let old = std::mem::replace(&mut self.state, State::Picker);
         self.tap = None;
@@ -1258,6 +1502,7 @@ impl App {
                 SessionEvent::Connected => log::info!("media connected"),
                 SessionEvent::InputReady => s.input_ready = true,
                 SessionEvent::Video(f) => {
+                    s.frames.push(Instant::now());
                     let before = self.video.dims();
                     let r = self.video.push(&f);
                     let Some(s) = self.stream() else { return };
@@ -1296,6 +1541,31 @@ impl App {
     }
 }
 
+const CURSOR: &str = "remote cursor";
+
+/// Pass answers on until the link is dropped.
+fn receive_acks(socket: &UdpSocket, tx: &Sender<(Ack, Instant)>, link: &Weak<()>) {
+    let mut buf = [0u8; 64];
+    while link.strong_count() > 0 {
+        match socket.recv(&mut buf) {
+            Ok(n) => {
+                let at = Instant::now();
+                if let Some(ack) = Ack::decode(&buf[..n])
+                    && tx.send((ack, at)).is_err()
+                {
+                    return;
+                }
+            }
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+            // Likely refused: nobody listens on the port right now.
+            Err(e) => {
+                log::trace!("ack: {e}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+}
+
 /// Worker that applies changes to a running session one at a time, so quick
 /// clicks reach the host in order. Ends when the stream drops the sender.
 fn apply_changes(control: SessionControl, generation: u64) -> Sender<Change> {
@@ -1305,6 +1575,7 @@ fn apply_changes(control: SessionControl, generation: u64) -> Sender<Change> {
             let (what, result) = match change {
                 Change::Mode(mode) => ("stream mode", control.set_mode(mode)),
                 Change::Display(id, mode) => ("display", control.switch_display(&id, mode)),
+                Change::Cursor(show) => (CURSOR, control.show_cursor(show)),
             };
             let result = result.map_err(|e| e.to_string());
             DispatchQueue::main().exec_async(move || {

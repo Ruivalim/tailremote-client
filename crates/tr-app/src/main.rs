@@ -15,6 +15,8 @@ mod geometry;
 mod hosts;
 mod jitter;
 mod keys;
+mod meter;
+mod mouse;
 mod pads;
 mod platform;
 mod reveal;

@@ -18,7 +18,7 @@ use objc2_foundation::{
     NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
 };
 
-use super::bar::{Bar, symbol};
+use super::bar::{Bar, Overlay, symbol};
 use crate::hosts::Pick;
 
 define_class!(
@@ -72,6 +72,16 @@ define_class!(
         #[unsafe(method(toggleSound:))]
         fn toggle_sound(&self, _sender: &AnyObject) {
             super::on_toggle_sound();
+        }
+
+        #[unsafe(method(toggleGame:))]
+        fn toggle_game(&self, _sender: &AnyObject) {
+            super::on_toggle_game();
+        }
+
+        #[unsafe(method(toggleStats:))]
+        fn toggle_stats(&self, _sender: &AnyObject) {
+            super::on_toggle_stats();
         }
 
         #[unsafe(method(rescan:))]
@@ -142,6 +152,8 @@ pub struct Ui {
     pub hint: Retained<NSTextField>,
     /// Toolbar over the video.
     pub bar: Bar,
+    /// Numbers and short notices over the video.
+    pub overlay: Overlay,
 }
 
 impl Ui {
@@ -273,6 +285,7 @@ impl Ui {
 
         // Last, so it floats over the video.
         let bar = Bar::build(mtm, &content, target);
+        let overlay = Overlay::build(mtm, &content);
 
         Self {
             window,
@@ -285,6 +298,7 @@ impl Ui {
             capture_box,
             hint,
             bar,
+            overlay,
         }
     }
 
@@ -330,6 +344,7 @@ impl Ui {
         self.picker.setHidden(on);
         if !on {
             self.bar.hide_all();
+            self.overlay.show(None);
         }
         if on {
             // Out of the text field, so typing is not echoed into it.
