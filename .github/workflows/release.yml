@@ -26,4 +26,4 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" "TailRemote-${GITHUB_REF_NAME}-macos-arm64.zip" \
             --title "$GITHUB_REF_NAME" --generate-notes \
-            --notes "Apple Silicon, macOS 14 or later. Not notarized: after unzipping, run \`xattr -dr com.apple.quarantine TailRemote.app\` or right click > Open the first time."
+            --notes "Apple Silicon, macOS 14 or later. Not notarized: after moving it to /Applications, run \`xattr -dr com.apple.quarantine /Applications/TailRemote.app\`, or try to open it once and then use System Settings > Privacy & Security > Open Anyway."

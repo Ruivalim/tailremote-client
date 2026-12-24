@@ -34,7 +34,21 @@ Status: early, but in daily use on macOS. Tested from a MacBook (macOS 26, arm64
 
 ## Install
 
-Requirements: macOS 14 or later, Rust (stable), Tailscale running on this Mac, and a TailRemote host on the same tailnet. The host refuses connections from its own machine, so the client has to run on another device.
+Requirements: macOS 14 or later, Tailscale running on this Mac, and a TailRemote host on the same tailnet. The host refuses connections from its own machine, so the client has to run on another device.
+
+### Download
+
+Get the zip from the [latest release](https://github.com/Ruivalim/tailremote-client/releases/latest) (Apple Silicon), unzip it and move `TailRemote.app` to `/Applications`. The app is not notarized, so macOS blocks it until you clear the quarantine flag:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/TailRemote.app
+```
+
+Or try to open it once, then use System Settings > Privacy & Security > Open Anyway.
+
+### Build from source
+
+Needs Rust (stable).
 
 ```sh
 git clone https://github.com/Ruivalim/tailremote-client

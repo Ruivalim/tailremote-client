@@ -20,7 +20,5 @@ What is still open, roughly in the order it would matter day to day. Items leave
 ## App and distribution
 
 - Signed and notarized build. The ad-hoc signature makes macOS ask for Accessibility again after every new build.
-- First tagged release (`v0.1.0`), which the release workflow turns into a downloadable `TailRemote.app`.
-- Repository description and topics on GitHub.
 - A screenshot in the README.
 - Front ends for Windows and Linux clients (the core is already portable; each needs a window, a decoder and a keyboard hook).
