@@ -69,8 +69,13 @@ pub fn resolve_url(tailnet: &Tailnet, host: &str) -> Result<String, String> {
 /// Message for the user, with the host's error codes spelled out.
 pub fn describe(e: &SessionError) -> String {
     match e {
-        SessionError::Api(ApiError::Host { status, code, .. }) => match (status, code.as_deref()) {
-            (403, _) => "the host refuses connections from its own machine".into(),
+        SessionError::Api(ApiError::Host {
+            status,
+            code,
+            message,
+            ..
+        }) => match (status, code.as_deref()) {
+            (403, _) => format!("the host refused the connection: {message}"),
             (404, _) => "the host's display is not available".into(),
             (409, Some("reverse-control")) => {
                 "the host is controlling another machine right now".into()
@@ -238,7 +243,8 @@ mod tests {
                 auth_required: false,
             })
         };
-        assert!(describe(&err(403, None)).contains("own machine"));
+        // More than one thing answers 403: show the host's own reason.
+        assert!(describe(&err(403, None)).ends_with(": x"));
         assert!(describe(&err(409, Some("reverse-control"))).contains("controlling"));
         assert!(describe(&err(429, None)).contains("limit"));
         assert!(describe(&err(500, None)).contains("500"));

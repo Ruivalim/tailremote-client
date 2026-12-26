@@ -16,7 +16,7 @@ Base URL: `https://<magicdns-name>:7443` (served by `tailscale serve`). Requests
 
 Offer body: `sdp`, `displayID` (required), `fps` (default 60), `audio`, `showCursor`, `clientId`, `codec` or `preferredCodec` (`H264`/`H265`), optional `maxWidth`/`maxHeight`, `maxBitrateMbps`.
 
-Errors are JSON `{"error": "...", "code"?: "..."}`. Worth handling: 403 when the offer comes from the host machine itself, 404 display unavailable, 409 `reverse-control` (the other machine is controlling this one), 429 session limit.
+Errors are JSON `{"error": "...", "code"?: "..."}`. Worth handling: 403 when the offer comes from the host machine itself or, on macOS hosts, when a request other than GET has no `Origin` equal to the host's own URL, 404 display unavailable, 409 `reverse-control` (the other machine is controlling this one), 429 session limit.
 
 The host keeps one viewer at a time: an offer with a different `clientId` replaces the current session, which gets the text message `session-replaced`.
 

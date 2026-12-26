@@ -191,6 +191,8 @@ impl HostClient {
         }
     }
 
+    /// Also sent as `Origin` on every request that changes something, as a
+    /// browser would: macOS hosts answer 403 when it is missing.
     pub fn base(&self) -> &str {
         &self.base
     }
@@ -227,6 +229,7 @@ impl HostClient {
         let mut resp = self
             .agent
             .post(format!("{}/api/offer", self.base))
+            .header("Origin", &self.base)
             .send_json(req)?;
         Self::check(&mut resp)?;
         resp.body_mut()
@@ -271,6 +274,7 @@ impl HostClient {
         let mut resp = self
             .agent
             .post(format!("{}/api/sessions/{session_id}/{what}", self.base))
+            .header("Origin", &self.base)
             .send_json(body)?;
         Self::check(&mut resp)
     }
@@ -281,6 +285,7 @@ impl HostClient {
         let mut resp = self
             .agent
             .delete(format!("{}/api/sessions/{}", self.base, session_id))
+            .header("Origin", &self.base)
             .call()?;
         Self::check(&mut resp)
     }
@@ -422,6 +427,16 @@ mod tests {
         let req = t.join().unwrap();
         assert!(req.starts_with("POST /api/sessions/s1/stream "), "{req}");
         assert_eq!(json_body(&req), serde_json::json!({"showCursor": true}));
+    }
+
+    #[test]
+    fn changes_carry_the_host_as_origin() {
+        // macOS hosts refuse a POST or DELETE without it.
+        let (client, t) = serve_once("200 OK", "{}");
+        client.set_show_cursor("s1", true).unwrap();
+        let req = t.join().unwrap().to_ascii_lowercase();
+        let origin = format!("\r\norigin: {}\r\n", client.base());
+        assert!(req.contains(&origin), "{req}");
     }
 
     #[test]
